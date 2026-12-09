@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 from PIL import Image
 
 from .capabilities import EngineCapabilities, detect_capabilities
+from .corner_mark_cleaner import CornerMarkResult, detect_and_remove_corner_mark
 from .metadata_cleaner import apply_orientation, encode_image_clean
 from .metadata_inspector import InspectionReport, inspect_image_bytes, inspect_image_file
 from .presets import ProcessingPreset, get_preset
@@ -78,6 +79,7 @@ class ImageProcessReport:
     quality_gate: QualityGateResult
     invariants: Dict[str, Any]
     independent_exifread_tags: Optional[int]
+    corner_mark: CornerMarkResult = field(default_factory=lambda: CornerMarkResult(False, False))
     attempts: List[AttemptRecord] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)
     honesty_statement: str = HONESTY_STATEMENT
@@ -110,6 +112,7 @@ class ImageProcessReport:
             "content_profile": self.content_profile.to_dict(),
             "selected_params": self.selected_params.to_dict() if self.selected_params else None,
             "quality_gate": self.quality_gate.to_dict(),
+            "corner_mark": self.corner_mark.to_dict(),
             "invariants": dict(self.invariants),
             "attempts_count": len(self.attempts),
             "attempts": [a.to_dict() for a in self.attempts],
@@ -182,12 +185,14 @@ def process_single_image(
 
     # R4: Normalize orientation BEFORE metadata removal
     orig_oriented, orientation_applied = apply_orientation(orig_img, before_report.orientation)
+    # Automatically detect and remove visible bottom-right corner mark if present (no prompt, 0 FP)
+    base_img, corner_mark_res = detect_and_remove_corner_mark(orig_oriented)
     target_format = before_report.format
     webp_lossless = (target_format == "WEBP") and _is_webp_lossless(original_raw)
 
     # R7: Per-image spatial content analysis + precomputed quality reference cache
-    profile, activity_map = analyze_image_profile(orig_oriented, caps)
-    ref_cache = prepare_reference(orig_oriented, caps)
+    profile, activity_map = analyze_image_profile(base_img, caps)
+    ref_cache = prepare_reference(base_img, caps)
 
     attempts: List[AttemptRecord] = []
     best_passing_bytes: Optional[bytes] = None
@@ -212,7 +217,7 @@ def process_single_image(
         )
 
         conditioned_img = apply_pixel_conditioning(
-            orig_oriented,
+            base_img,
             activity_map=activity_map,
             params=params,
             preset_key=preset.key,
@@ -237,7 +242,7 @@ def process_single_image(
         after_candidate = inspect_image_bytes(
             candidate_bytes, filename=out_path.name, path_str=str(out_path)
         )
-        metrics = compute_quality_metrics(orig_oriented, decoded_candidate, caps, ref_cache=ref_cache)
+        metrics = compute_quality_metrics(base_img, decoded_candidate, caps, ref_cache=ref_cache)
         gate = evaluate_quality_gate(metrics, preset.thresholds)
         last_gate = gate
 
@@ -393,6 +398,7 @@ def process_single_image(
         quality_gate=final_gate,
         invariants=invariants,
         independent_exifread_tags=independent_tags,
+        corner_mark=corner_mark_res,
         attempts=attempts,
         notes=notes,
     )

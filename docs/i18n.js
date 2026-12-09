@@ -35,7 +35,8 @@ export const TRANSLATIONS = {
     btnClear: 'Xóa hết',
     btnProcess: 'Xử lý ngay',
     btnProcessing: 'Đang xử lý...',
-    btnDownloadAll: 'Tải tất cả',
+    btnDownloadAll: 'Tải tất cả (.zip)',
+    btnZipping: 'Đang nén ZIP...',
     btnExportCsv: 'Tải báo cáo CSV',
     progressLabel: (i, total, name) => `Đang xử lý ${i}/${total}: ${name}`,
     statusPending: 'Sẵn sàng',
@@ -44,9 +45,16 @@ export const TRANSLATIONS = {
     statusKept: 'Giữ ảnh gốc',
     statusError: 'Lỗi đọc file',
     hiddenTagsFound: (n) => n > 0 ? `Tìm thấy ${n} thông tin ẩn trong file` : 'Không có metadata ẩn',
-    cleanedSummary: (removed) => removed > 0
-      ? `Đã xóa ${removed} thông tin ẩn · Giữ nguyên màu & kích thước`
-      : 'Đã làm sạch & kiểm định đạt chất lượng',
+    cleanedSummary: (removed, markRemoved) => {
+      if (markRemoved && removed > 0) return `Đã xóa watermark góc & ${removed} thông tin ẩn · Giữ nguyên màu & kích thước`;
+      if (markRemoved) return 'Đã xóa watermark góc · Giữ nguyên màu & kích thước';
+      return removed > 0
+        ? `Đã xóa ${removed} thông tin ẩn · Giữ nguyên màu & kích thước`
+        : 'Đã làm sạch & kiểm định đạt chất lượng';
+    },
+    techCornerMark: 'Watermark góc',
+    techCornerRemoved: (sz) => `Đã xóa tự động (${sz}×${sz})`,
+    techCornerNone: 'Không phát hiện',
     keptSummary: 'Không đạt ngưỡng chất lượng nên đã giữ nguyên ảnh gốc để tránh giảm nét hoặc sai màu.',
     kept444Hint: 'Ảnh JPEG 4:4:4 này bị trình duyệt nén lại màu 4:2:0. Bạn có thể xuất sang PNG để giữ trọn màu.',
     btnRetryPng: 'Xuất dạng PNG giữ đủ màu',
@@ -167,7 +175,8 @@ export const TRANSLATIONS = {
     btnClear: 'Clear all',
     btnProcess: 'Clean now',
     btnProcessing: 'Processing...',
-    btnDownloadAll: 'Download all',
+    btnDownloadAll: 'Download all (.zip)',
+    btnZipping: 'Creating ZIP...',
     btnExportCsv: 'Export CSV',
     progressLabel: (i, total, name) => `Processing ${i}/${total}: ${name}`,
     statusPending: 'Ready',
@@ -176,9 +185,16 @@ export const TRANSLATIONS = {
     statusKept: 'Kept original',
     statusError: 'Read error',
     hiddenTagsFound: (n) => n > 0 ? `${n} hidden metadata tags found` : 'No hidden metadata found',
-    cleanedSummary: (removed) => removed > 0
-      ? `${removed} hidden tags removed · Color & size preserved`
-      : 'Cleaned & passed quality checks',
+    cleanedSummary: (removed, markRemoved) => {
+      if (markRemoved && removed > 0) return `Corner watermark & ${removed} hidden tags removed · Color & size kept`;
+      if (markRemoved) return 'Corner watermark removed · Color & size kept';
+      return removed > 0
+        ? `${removed} hidden tags removed · Color & size preserved`
+        : 'Cleaned & passed quality checks';
+    },
+    techCornerMark: 'Corner watermark',
+    techCornerRemoved: (sz) => `Auto-removed (${sz}×${sz})`,
+    techCornerNone: 'Not detected',
     keptSummary: 'Did not pass quality thresholds, so the original image was returned untouched to prevent artifacts.',
     kept444Hint: 'Browser JPEG encoding uses 4:2:0 chroma on this 4:4:4 JPEG. Export as PNG to preserve full color fidelity.',
     btnRetryPng: 'Export lossless PNG',

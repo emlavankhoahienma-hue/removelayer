@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import mimetypes
 import os
@@ -10,6 +11,7 @@ import sys
 import threading
 import urllib.parse
 import uuid
+import zipfile
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -71,6 +73,7 @@ def create_server(
         "/app.js": ("app.js", "application/javascript; charset=utf-8"),
         "/engine.js": ("engine.js", "application/javascript; charset=utf-8"),
         "/worker.js": ("worker.js", "application/javascript; charset=utf-8"),
+        "/zip.js": ("zip.js", "application/javascript; charset=utf-8"),
         "/i18n.js": ("i18n.js", "application/javascript; charset=utf-8"),
     }
 
@@ -261,6 +264,50 @@ def create_server(
 
                     threading.Thread(target=worker, daemon=True).start()
                     self._send_json({"job_id": job_id})
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/download-zip":
+                try:
+                    body = self._read_json_body()
+                    req_paths: List[str] = body.get("paths") or []
+                    if len(req_paths) < 2:
+                        self._send_json({"error": "ZIP requires at least 2 files"}, HTTPStatus.BAD_REQUEST)
+                        return
+                    buf = io.BytesIO()
+                    used_names: set[str] = set()
+                    added = 0
+                    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+                        for raw_p in req_paths:
+                            target = Path(raw_p).resolve()
+                            with state.lock:
+                                allowed = any(
+                                    target == root or root in target.parents
+                                    for root in state.allowed_output_roots
+                                )
+                            if not allowed or not target.is_file():
+                                continue
+                            arc_name = target.name
+                            if arc_name.lower() in used_names:
+                                stem, suf = target.stem, target.suffix
+                                k = 2
+                                while f"{stem}_{k}{suf}".lower() in used_names:
+                                    k += 1
+                                arc_name = f"{stem}_{k}{suf}"
+                            used_names.add(arc_name.lower())
+                            zf.write(target, arcname=arc_name)
+                            added += 1
+                    if added < 2:
+                        self._send_json({"error": "Not enough valid output files"}, HTTPStatus.BAD_REQUEST)
+                        return
+                    zip_bytes = buf.getvalue()
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Content-Length", str(len(zip_bytes)))
+                    self.send_header("Content-Disposition", 'attachment; filename="removelayer_cleaned.zip"')
+                    self.end_headers()
+                    self.wfile.write(zip_bytes)
                 except Exception as exc:
                     self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
                 return

@@ -1,5 +1,6 @@
-import { inspectBrowserFile, processBrowserFile } from './engine.js?v=3';
-import { TRANSLATIONS } from './i18n.js?v=3';
+import { inspectBrowserFile, processBrowserFile } from './engine.js?v=4';
+import { TRANSLATIONS } from './i18n.js?v=4';
+import { buildZipBlob } from './zip.js?v=4';
 
 const isDesktop = () => Boolean(window.pywebview && window.pywebview.api);
 const webSessionId = 's_' + Math.random().toString(36).slice(2, 10);
@@ -18,7 +19,7 @@ function getWorker() {
   if (!canUseWorker()) return null;
   if (!workerInstance) {
     try {
-      workerInstance = new Worker('./worker.js?v=3', { type: 'module' });
+      workerInstance = new Worker('./worker.js?v=4', { type: 'module' });
       workerInstance.onmessage = (e) => {
         const { id, ok, outputBuffer, outputMime, report, error } = e.data;
         const job = workerPending.get(id);
@@ -528,9 +529,41 @@ function downloadItemOutput(it) {
   }
 }
 
-document.getElementById('downloadAllBtn').addEventListener('click', () => {
+document.getElementById('downloadAllBtn').addEventListener('click', async () => {
   const done = state.items.filter(it => it.report);
-  done.forEach((it, idx) => setTimeout(() => downloadItemOutput(it), idx * 180));
+  if (done.length < 2) return;
+  const btn = document.getElementById('downloadAllBtn');
+  const prevText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = t('btnZipping');
+  try {
+    if (state.runtime === 'localhost') {
+      const paths = done.map(it => it.report.output_path).filter(Boolean);
+      const resp = await fetch('/api/download-zip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths }),
+      });
+      if (resp.ok) {
+        const zipBlob = await resp.blob();
+        downloadBlob(zipBlob, 'removelayer_cleaned.zip');
+      }
+    } else {
+      const entries = [];
+      for (const it of done) {
+        if (!it.outputBlob) continue;
+        const buf = new Uint8Array(await it.outputBlob.arrayBuffer());
+        entries.push({ name: it.report.filename, data: buf });
+      }
+      if (entries.length >= 2) {
+        const zipBlob = buildZipBlob(entries);
+        downloadBlob(zipBlob, 'removelayer_cleaned.zip');
+      }
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prevText;
+  }
 });
 
 document.getElementById('exportCsvBtn').addEventListener('click', () => {
@@ -601,6 +634,7 @@ function renderDrawerHtml(it) {
           <div class="tech-cell"><div class="tech-k">${esc(t('techSummaryColor'))}</div><div class="tech-v">${m.delta_e_mean} / P99 ${m.delta_e_p99} / Max ${m.delta_e_max}</div></div>
           <div class="tech-cell"><div class="tech-k">${esc(t('techSummaryFlat'))}</div><div class="tech-v">ΔE ${m.flat_delta_e_mean} · Banding ${m.flat_banding_index}</div></div>
           <div class="tech-cell"><div class="tech-k">${esc(t('techSummaryKeep'))}</div><div class="tech-v">${inv.icc_preserved ? t('techYes') : t('techNo')} · ${inv.dimensions_actual[0]}×${inv.dimensions_actual[1]}</div></div>
+          <div class="tech-cell"><div class="tech-k">${esc(t('techCornerMark'))}</div><div class="tech-v">${r.corner_mark && r.corner_mark.removed ? esc(t('techCornerRemoved', r.corner_mark.bbox[2])) : esc(t('techCornerNone'))}</div></div>
           <div class="tech-cell"><div class="tech-k">Border / Seam / Time</div><div class="tech-v">ΔL ${m.border_luma_shift} · ${m.seam_ratio} · ${r.elapsed_ms}ms</div></div>
         </div>
         ${failRows}
@@ -619,12 +653,14 @@ function renderWorkspace() {
   wrap.classList.toggle('visible', hasItems);
   if (!hasItems) return;
 
-  const hasDone = state.items.some(it => it.report);
+  const doneCount = state.items.filter(it => it.report).length;
+  const hasDone = doneCount > 0;
   document.getElementById('wsCount').textContent = t('selectedCount', state.items.length);
   const runBtn = document.getElementById('runBtn');
   runBtn.disabled = state.running;
   runBtn.textContent = state.running ? t('btnProcessing') : t('btnProcess');
-  document.getElementById('downloadAllBtn').style.display = (hasDone && state.runtime !== 'desktop') ? 'inline-flex' : 'none';
+  // Show ZIP batch download ONLY when 2 or more processed images exist; < 2 images use single-file download
+  document.getElementById('downloadAllBtn').style.display = (doneCount >= 2 && state.runtime !== 'desktop') ? 'inline-flex' : 'none';
   document.getElementById('exportCsvBtn').style.display = hasDone ? 'inline-flex' : 'none';
 
   const listEl = document.getElementById('itemList');
@@ -648,7 +684,8 @@ function renderWorkspace() {
       if (rep.passed) {
         badgeCls = 'pass';
         badgeTxt = t('statusDone');
-        lineTxt = t('cleanedSummary', rep.metadata_summary.found_removable_count);
+        const markRemoved = Boolean(rep.corner_mark && rep.corner_mark.removed);
+        lineTxt = t('cleanedSummary', rep.metadata_summary.found_removable_count, markRemoved);
       } else {
         badgeCls = 'fail';
         badgeTxt = t('statusKept');

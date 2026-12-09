@@ -2,7 +2,7 @@
  * Dedicated Web Worker for RemoveLayer.
  * Keeps browser UI thread 100% responsive (60fps) on mobile & desktop even for 12MP-48MP photos.
  */
-import { processImageBuffer } from './engine.js?v=3';
+import { processImageBuffer } from './engine.js?v=4';
 
 self.onmessage = async (e) => {
   const { id, buffer, filename, mimeType, presetKey, options } = e.data;
