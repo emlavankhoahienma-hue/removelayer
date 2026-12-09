@@ -66,9 +66,11 @@ def create_server(
     static_files = {
         "/": ("index.html", "text/html; charset=utf-8"),
         "/index.html": ("index.html", "text/html; charset=utf-8"),
+        "/legal.html": ("legal.html", "text/html; charset=utf-8"),
         "/styles.css": ("styles.css", "text/css; charset=utf-8"),
         "/app.js": ("app.js", "application/javascript; charset=utf-8"),
         "/engine.js": ("engine.js", "application/javascript; charset=utf-8"),
+        "/worker.js": ("worker.js", "application/javascript; charset=utf-8"),
         "/i18n.js": ("i18n.js", "application/javascript; charset=utf-8"),
     }
 

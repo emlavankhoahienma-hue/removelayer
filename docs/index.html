@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>RemoveLayer — Làm sạch ảnh trước khi chia sẻ</title>
   <meta name="description" content="Làm sạch metadata ẩn (EXIF, XMP, IPTC, C2PA), giữ nguyên ICC/DPI và tự kiểm định chất lượng ảnh trực tiếp trên thiết bị của bạn." />
-  <link rel="stylesheet" href="./styles.css?v=2" />
+  <link rel="stylesheet" href="./styles.css?v=3" />
 </head>
 <body>
   <header class="site-header">
@@ -129,9 +129,9 @@
 
         <p class="consent-line">
           <span data-i18n="consentPrefix">Khi dùng RemoveLayer, bạn đồng ý với</span>
-          <button type="button" data-modal="terms" data-i18n="linkTerms">Điều khoản sử dụng</button>
+          <a href="./legal.html#terms" data-legal-hash="terms" data-i18n="linkTerms">Điều khoản sử dụng</a>
           <span data-i18n="consentAnd">và</span>
-          <button type="button" data-modal="privacy" data-i18n="linkPrivacy">Chính sách bảo mật</button>.
+          <a href="./legal.html#privacy" data-legal-hash="privacy" data-i18n="linkPrivacy">Chính sách bảo mật</a>.
         </p>
       </div>
     </section>
@@ -272,11 +272,11 @@
         <div class="footer-meta-row">
           <span>© 2026 RemoveLayer</span>
           <span class="footer-dot">·</span>
-          <button class="footer-legal-btn" type="button" data-modal="privacy" data-i18n="linkPrivacy">Chính sách bảo mật</button>
+          <a class="footer-legal-btn" href="./legal.html#privacy" data-legal-hash="privacy" data-i18n="linkPrivacy">Chính sách bảo mật</a>
           <span class="footer-dot">·</span>
-          <button class="footer-legal-btn" type="button" data-modal="terms" data-i18n="linkTerms">Điều khoản sử dụng</button>
+          <a class="footer-legal-btn" href="./legal.html#terms" data-legal-hash="terms" data-i18n="linkTerms">Điều khoản sử dụng</a>
           <span class="footer-dot">·</span>
-          <button class="footer-legal-btn" type="button" data-modal="scope" data-i18n="linkScope">Phạm vi xử lý</button>
+          <a class="footer-legal-btn" href="./legal.html#scope" data-legal-hash="scope" data-i18n="linkScope">Phạm vi xử lý</a>
           <span class="footer-dot">·</span>
           <span>Dev: <span class="footer-dev-tag">VanKhoa</span></span>
         </div>
@@ -297,20 +297,6 @@
     </div>
   </footer>
 
-  <!-- Legal / Policy Modal -->
-  <div id="legalModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
-    <div class="modal-box">
-      <div class="modal-head">
-        <h2 id="modalTitle">Thông tin</h2>
-        <button id="closeModalBtn" class="btn btn-ghost btn-sm" type="button" data-i18n="modalClose">Đóng</button>
-      </div>
-      <div id="modalBody" class="modal-body"></div>
-      <div class="modal-foot">
-        <button id="agreeModalBtn" class="btn btn-primary btn-sm" type="button" data-i18n="modalAgree">Tôi đồng ý</button>
-      </div>
-    </div>
-  </div>
-
   <!-- Before / After Compare Modal -->
   <div id="compareModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="compareTitle">
     <div class="modal-box wide">
@@ -322,6 +308,6 @@
     </div>
   </div>
 
-  <script type="module" src="./app.js?v=2"></script>
+  <script type="module" src="./app.js?v=3"></script>
 </body>
 </html>

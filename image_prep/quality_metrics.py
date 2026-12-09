@@ -155,14 +155,17 @@ def _rgb_to_luma(rgb: np.ndarray) -> np.ndarray:
     return (0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]).astype(np.float32)
 
 
+_SRGB_TO_LIN_LUT = np.where(
+    np.linspace(0.0, 1.0, 256, dtype=np.float32) <= 0.04045,
+    np.linspace(0.0, 1.0, 256, dtype=np.float32) / 12.92,
+    np.power((np.linspace(0.0, 1.0, 256, dtype=np.float32) + 0.055) / 1.055, 2.4),
+).astype(np.float32)
+
+
 def _rgb_to_lab(rgb: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Vectorized sRGB [0..255] -> CIE L*a*b* (D65)."""
-    srgb = np.clip(rgb / 255.0, 0.0, 1.0)
-    linear = np.where(
-        srgb <= 0.04045,
-        srgb / 12.92,
-        np.power((srgb + 0.055) / 1.055, 2.4),
-    )
+    """Vectorized sRGB [0..255] -> CIE L*a*b* (D65) using precomputed LUT."""
+    idx = np.clip(np.rint(rgb), 0, 255).astype(np.uint8)
+    linear = _SRGB_TO_LIN_LUT[idx]
 
     r, g, b = linear[..., 0], linear[..., 1], linear[..., 2]
     x = (0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047

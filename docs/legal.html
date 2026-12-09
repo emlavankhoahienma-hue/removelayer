@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RemoveLayer — Điều khoản sử dụng, Chính sách bảo mật &amp; Phạm vi xử lý</title>
+  <link rel="stylesheet" href="./styles.css?v=3" />
+  <style>
+    .legal-page {
+      padding: 40px 0 64px;
+    }
+    .legal-shell {
+      display: grid;
+      grid-template-columns: 240px 1fr;
+      gap: 32px;
+      align-items: start;
+    }
+    .legal-toc {
+      position: sticky;
+      top: 90px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+    }
+    .legal-toc-title {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--ink-muted);
+      margin: 0 0 10px;
+    }
+    .legal-toc a {
+      display: block;
+      padding: 6px 8px;
+      border-radius: 8px;
+      font-size: 13px;
+      color: var(--ink-secondary);
+      text-decoration: none;
+      transition: background 140ms ease, color 140ms ease;
+    }
+    .legal-toc a:hover {
+      background: var(--surface-muted);
+      color: var(--ink);
+    }
+    .legal-doc {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 36px 40px;
+    }
+    .legal-meta-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding-bottom: 20px;
+      margin-bottom: 24px;
+      border-bottom: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--ink-muted);
+    }
+    .legal-doc h1 {
+      margin: 0 0 10px;
+      font-size: clamp(24px, 3.6vw, 34px);
+      line-height: 1.18;
+      letter-spacing: -0.025em;
+    }
+    .legal-lead {
+      margin: 0 0 24px;
+      font-size: 15px;
+      color: var(--ink-secondary);
+      line-height: 1.65;
+    }
+    .legal-sec {
+      padding-top: 24px;
+      margin-top: 24px;
+      border-top: 1px solid var(--border);
+      scroll-margin-top: 86px;
+    }
+    .legal-sec:first-of-type {
+      border-top: none;
+      margin-top: 0;
+      padding-top: 0;
+    }
+    .legal-sec h2 {
+      margin: 0 0 12px;
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      color: var(--ink);
+    }
+    .legal-sec h3 {
+      margin: 16px 0 6px;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .legal-sec p, .legal-sec li {
+      font-size: 14.5px;
+      line-height: 1.72;
+      color: var(--ink-secondary);
+    }
+    .legal-sec ul {
+      padding-left: 20px;
+      margin: 8px 0 14px;
+    }
+    .legal-sec li { margin-bottom: 6px; }
+    .callout-box {
+      background: #fafafa;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      margin: 14px 0;
+      font-size: 13.5px;
+      color: var(--ink);
+      line-height: 1.65;
+    }
+    .caps-notice {
+      font-size: 13.5px;
+      line-height: 1.68;
+      background: #fafafa;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      color: var(--ink);
+    }
+    @media (max-width: 860px) {
+      .legal-shell { grid-template-columns: 1fr; }
+      .legal-toc { position: static; }
+      .legal-doc { padding: 24px 20px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="header-left">
+        <a class="brand" href="./index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+              <polyline points="2 12 12 17 22 12"></polyline>
+              <polyline points="2 17 12 22 22 17"></polyline>
+            </svg>
+          </span>
+          <span>RemoveLayer</span>
+        </a>
+      </div>
+      <div class="header-right">
+        <a id="backBtn" class="icon-pill" href="./index.html">← Quay lại công cụ</a>
+        <a class="icon-pill" href="https://github.com/emlavankhoahienma-hue/removelayer" target="_blank" rel="noopener" aria-label="GitHub">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/>
+          </svg>
+          <span class="hide-xs">GitHub</span>
+        </a>
+        <button id="langToggleBtn" class="icon-pill" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="2" y1="12" x2="22" y2="12"></line>
+            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+          </svg>
+          <span id="langLabel">VI</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="legal-page">
+    <div class="container">
+      <div class="legal-shell">
+        <aside class="legal-toc">
+          <p id="tocTitle" class="legal-toc-title">Mục lục</p>
+          <nav id="tocNav"></nav>
+        </aside>
+        <article id="legalContent" class="legal-doc"></article>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-left">
+        <div class="footer-icons">
+          <a class="footer-icon-link" href="https://github.com/emlavankhoahienma-hue/removelayer" target="_blank" rel="noopener" title="GitHub Repository">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg>
+          </a>
+          <a class="footer-icon-link" href="https://github.com/emlavankhoahienma-hue/removelayer/issues" target="_blank" rel="noopener" title="GitHub Issues">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+          </a>
+        </div>
+        <div class="footer-meta-row">
+          <span>© 2026 RemoveLayer</span>
+          <span class="footer-dot">·</span>
+          <span>Dev: <span class="footer-dev-tag">VanKhoa</span></span>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const DOCS = {
+      vi: {
+        title: 'RemoveLayer — Điều khoản sử dụng, Chính sách bảo mật & Phạm vi xử lý',
+        back: '← Quay lại công cụ',
+        tocTitle: 'Mục lục',
+        toc: [
+          ['terms', '1. Chấp thuận Điều khoản'],
+          ['scope', '2. Bản chất kỹ thuật & Giới hạn đo đạc'],
+          ['acceptable-use', '3. Sử dụng hợp lệ & Hành vi cấm'],
+          ['ip-affiliation', '4. Sở hữu trí tuệ & Không liên kết'],
+          ['privacy', '5. Chính sách bảo mật cục bộ'],
+          ['warranty', '6. Miễn trừ bảo đảm (AS-IS)'],
+          ['liability', '7. Giới hạn trách nhiệm pháp lý'],
+          ['indemnity', '8. Nghĩa vụ bồi hoàn'],
+          ['takedown', '9. Khiếu nại bản quyền & Liên hệ'],
+          ['general', '10. Điều khoản chung & Hiệu lực'],
+        ],
+        html: `
+          <h1>Điều khoản Sử dụng, Chính sách Bảo mật &amp; Phạm vi Xử lý</h1>
+          <div class="legal-meta-bar">
+            <span>Hiệu lực từ: Tháng 12/2026 · Phiên bản 1.0</span>
+            <span>Nhà phát triển độc lập: <strong>VanKhoa</strong></span>
+          </div>
+          <p class="legal-lead">
+            Tài liệu này quy định các điều kiện pháp lý, chính sách quyền riêng tư, phạm vi kỹ thuật và giới hạn trách nhiệm đối với việc truy cập hoặc sử dụng ứng dụng web, ứng dụng máy tính và mã nguồn <strong>RemoveLayer</strong>. Bằng việc truy cập, tải xuống hoặc xử lý tệp bằng RemoveLayer, bạn xác nhận đã đọc, hiểu và đồng ý bị ràng buộc bởi toàn bộ nội dung dưới đây. Nếu bạn không đồng ý, vui lòng ngừng sử dụng công cụ ngay lập tức.
+          </p>
+
+          <section id="terms" class="legal-sec">
+            <h2>1. Chấp thuận Điều khoản &amp; Năng lực Pháp lý</h2>
+            <p>1.1. <strong>Phạm vi áp dụng:</strong> Điều khoản này áp dụng cho mọi hình thức sử dụng RemoveLayer, bao gồm bản web chạy trên trình duyệt (tại <code>emlavankhoahienma-hue.github.io/removelayer</code>), bản chạy nội bộ (localhost), ứng dụng desktop và công cụ dòng lệnh (CLI).</p>
+            <p>1.2. <strong>Điều kiện người dùng:</strong> Bạn cam đoan rằng mình có đầy đủ năng lực hành vi dân sự theo pháp luật tại nơi cư trú (hoặc có sự giám hộ hợp pháp theo luật định) để tham gia và tuân thủ các điều khoản này.</p>
+            <p>1.3. <strong>Công cụ tiện ích độc lập:</strong> RemoveLayer là một công cụ tiện ích xử lý tệp hình ảnh cục bộ mang tính trung lập (general-purpose local image privacy and file-preparation utility), được cung cấp miễn phí để giúp người dùng kiểm tra và làm sạch dữ liệu ẩn mang thông tin cá nhân/thiết bị (như vị trí GPS, thông số máy ảnh, ngày chụp, ghi chú nhúng) trước khi chia sẻ ảnh cá nhân hoặc tài sản hợp pháp của chính mình.</p>
+          </section>
+
+          <section id="scope" class="legal-sec">
+            <h2>2. Bản chất Kỹ thuật &amp; Giới hạn Đo đạc (Cam kết Trung thực)</h2>
+            <div class="callout-box">
+              <strong>Tuyên bố giới hạn kỹ thuật bắt buộc:</strong> RemoveLayer <strong>CHỈ</strong> báo cáo các thông số kỹ thuật đo được thực tế trên tệp đầu ra cuối cùng, bao gồm: danh sách trường metadata/container đã loại bỏ, trạng thái bảo toàn hồ sơ màu ICC / DPI / kích thước / kênh Alpha, và các chỉ số chất lượng ảnh đo tự động (SSIM, PSNR, CIEDE2000 toàn ảnh và riêng vùng phẳng, banding, viền mép, đường nối, chi tiết texture).
+            </div>
+            <p>2.1. <strong>Không xác minh hệ thống của bên thứ ba:</strong> Các thuật toán và hệ thống phát hiện watermark hoặc xác thực nguồn gốc của bên thứ ba là công nghệ độc quyền, không công khai và thay đổi liên tục. Do đó, RemoveLayer <strong>không kiểm thử, không xác minh, không cam kết và không tuyên bố</strong> rằng bất kỳ tín hiệu watermark ẩn hay chữ ký số nào của bên thứ ba đã bị loại bỏ hoàn toàn hay vượt qua bất kỳ bộ kiểm tra nào.</p>
+            <p>2.2. <strong>Cơ chế an toàn chất lượng:</strong> Mọi ảnh sau xử lý đều qua cổng kiểm định chất lượng tự động. Nếu kết quả không đạt ngưỡng sai lệch màu hoặc cấu trúc của mức chất lượng đã chọn (bao gồm trường hợp giới hạn nén màu 4:2:0 của trình duyệt đối với một số ảnh JPEG 4:4:4), công cụ sẽ tự động trả về nguyên vẹn ảnh gốc thay vì xuất ảnh bị lỗi.</p>
+            <p>2.3. <strong>Không phải tư vấn pháp lý:</strong> Thông tin hiển thị trong công cụ hoặc tài liệu này chỉ mang tính kỹ thuật, không cấu thành tư vấn pháp lý.</p>
+          </section>
+
+          <section id="acceptable-use" class="legal-sec">
+            <h2>3. Chính sách Sử dụng Hợp lệ &amp; Các Hành vi Nghiêm cấm</h2>
+            <p>Bạn chỉ được phép sử dụng RemoveLayer cho các mục đích hợp pháp trên hình ảnh mà bạn là chủ sở hữu hợp pháp hoặc có sự cho phép rõ ràng bằng văn bản từ chủ sở hữu quyền. Bạn <strong>NGHIÊM CẤM</strong> sử dụng RemoveLayer để:</p>
+            <ul>
+              <li><strong>Xâm phạm bản quyền &amp; quyền tác giả:</strong> Xóa, sửa đổi hoặc che giấu thông tin quản lý quyền tác giả (Copyright Management Information — CMI), tên tác giả, bản quyền ảnh stock hoặc thông tin cấp phép nhằm mục đích xâm phạm, tiếp tay, tạo điều kiện hoặc che giấu hành vi xâm phạm bản quyền theo <em>Luật Sở hữu trí tuệ Việt Nam</em>, <em>Đạo luật Bản quyền Thiên niên kỷ Kỹ thuật số Hoa Kỳ (DMCA — 17 U.S.C. § 1202)</em>, <em>Chỉ thị Bản quyền Liên minh Châu Âu (EU DSM)</em> và các công ước quốc tế tương đương.</li>
+              <li><strong>Gian lận, giả mạo chứng cứ hoặc đánh lừa:</strong> Ngụy tạo nguồn gốc hình ảnh do trí tuệ nhân tạo tạo ra (AI-generated / synthetic media) để mạo danh ảnh chụp báo chí, bằng chứng tố tụng, tài liệu tài chính, hồ sơ y tế, văn bản nhà nước hoặc lừa đảo tổ chức/cá nhân; hoặc cố tình vi phạm nghĩa vụ công bố nội dung tổng hợp theo quy định pháp luật (bao gồm <em>EU AI Act</em> và các quy định minh bạch nội dung số tại từng quốc gia).</li>
+              <li><strong>Vi phạm điều khoản nền tảng thứ ba:</strong> Thực hiện các hành vi bị cấm trong Điều khoản Dịch vụ của nền tảng mạng xã hội, sàn thương mại, ngân hàng ảnh hoặc nhà cung cấp dịch vụ nơi bạn đăng tải hình ảnh.</li>
+              <li><strong>Nội dung bất hợp pháp:</strong> Xử lý hình ảnh liên quan đến xâm hại trẻ em, nội dung riêng tư không có sự đồng thuận, lừa đảo, bôi nhọ hoặc bất kỳ hành vi vi phạm pháp luật hình sự/dân sự nào.</li>
+            </ul>
+            <p><strong>Trách nhiệm độc lập của người dùng:</strong> Người dùng tự chịu trách nhiệm pháp lý hoàn toàn và duy nhất đối với mọi hình ảnh mình đưa vào xử lý cũng như cách sử dụng, phân phối hoặc chia sẻ tệp kết quả sau đó.</p>
+          </section>
+
+          <section id="ip-affiliation" class="legal-sec">
+            <h2>4. Quyền Sở hữu Trí tuệ, Nhãn hiệu &amp; Tuyên bố Không Liên kết</h2>
+            <p>4.1. <strong>Không liên kết với các nền tảng lớn:</strong> RemoveLayer là dự án phần mềm độc lập do <strong>VanKhoa</strong> phát triển. RemoveLayer <strong>không liên kết, không được tài trợ, không được ủy quyền, không được chứng thực</strong> và không có bất kỳ quan hệ đối tác nào với Google, OpenAI, Adobe, Liên minh C2PA (Coalition for Content Provenance and Authenticity), Meta, Microsoft, Apple, Midjourney hay bất kỳ tập đoàn, công ty công nghệ hoặc nhà cung cấp chuẩn metadata/watermark nào khác.</p>
+            <p>4.2. <strong>Nhãn hiệu của bên thứ ba:</strong> Mọi tên sản phẩm, định dạng tệp hoặc chuẩn kỹ thuật (như JPEG, PNG, WebP, EXIF, XMP, IPTC, ICC, C2PA) được đề cập trong tài liệu hoàn toàn nhằm mục đích mô tả tương thích kỹ thuật chuẩn mở và thuộc quyền sở hữu của các chủ thể tương ứng.</p>
+            <p>4.3. <strong>Quyền sở hữu đối với ảnh của bạn:</strong> RemoveLayer không yêu cầu, không tiếp nhận và không có bất kỳ quyền sở hữu hay giấy phép nào đối với hình ảnh bạn xử lý. Bạn giữ nguyên 100% quyền đối với tệp của mình.</p>
+          </section>
+
+          <section id="privacy" class="legal-sec">
+            <h2>5. Chính sách Bảo mật &amp; Kiến trúc Xử lý Cục bộ</h2>
+            <p>5.1. <strong>100% xử lý trên thiết bị (Zero-Upload Architecture):</strong> Khi bạn sử dụng RemoveLayer trên trình duyệt hoặc trên máy tính, toàn bộ tệp ảnh, dữ liệu EXIF/GPS, XMP, IPTC và ảnh kết quả được xử lý trực tiếp trong bộ nhớ RAM của thiết bị bạn. <strong>Không có bất kỳ byte ảnh hay metadata nào được gửi về máy chủ của nhà phát triển hay bên thứ ba.</strong></p>
+            <p>5.2. <strong>Dữ liệu lưu cục bộ tối thiểu:</strong> Ứng dụng chỉ sử dụng một khóa duy nhất trong <code>localStorage</code> của trình duyệt (<code>removelayer_lang</code>) để ghi nhớ ngôn ngữ hiển thị (Tiếng Việt / English). Không có tài khoản đăng nhập, không có cookie quảng cáo, không có pixel theo dõi hành vi hay công cụ thu thập dữ liệu ảnh.</p>
+            <p>5.3. <strong>Minh bạch về hạ tầng lưu trữ tĩnh:</strong> Mã nguồn tĩnh (HTML/CSS/JS) của phiên bản web được phân phối thông qua dịch vụ <strong>GitHub Pages</strong> (thuộc GitHub, Inc.). Khi trình duyệt tải trang web tĩnh, GitHub có thể ghi nhận nhật ký truy cập HTTP tiêu chuẩn (như địa chỉ IP, thời điểm tải trang) theo Chính sách Quyền riêng tư của GitHub. Dữ liệu hình ảnh bạn chọn vào công cụ hoàn toàn tách biệt và không bao giờ đi qua máy chủ GitHub.</p>
+            <p>5.4. <strong>Tuân thủ bảo vệ dữ liệu cá nhân:</strong> Do nhà phát triển không thu thập, không lưu trữ và không truy cập dữ liệu cá nhân hay tệp ảnh của người dùng, quyền kiểm soát dữ liệu hoàn toàn thuộc về người dùng ngay trên thiết bị cá nhân, phù hợp nguyên tắc tối giản dữ liệu của <em>Nghị định 13/2023/NĐ-CP</em> (Việt Nam), <em>GDPR</em> (EU) và <em>CCPA</em> (Hoa Kỳ).</p>
+            <p>5.5. <strong>Bảo toàn tệp gốc:</strong> Công cụ không bao giờ ghi đè, xóa hay di chuyển tệp ảnh gốc trên ổ cứng hoặc điện thoại của bạn.</p>
+          </section>
+
+          <section id="warranty" class="legal-sec">
+            <h2>6. Tuyên bố Miễn trừ Bảo đảm ("NGUYÊN TRẠNG")</h2>
+            <div class="caps-notice">
+              TRONG PHẠM VI TỐI ĐA ĐƯỢC PHÁP LUẬT HIỆN HÀNH CHO PHÉP, REMOVELAYER VÀ TOÀN BỘ MÃ NGUỒN, TÀI LIỆU ĐI KÈM ĐƯỢC CUNG CẤP THEO NGUYÊN TRẠNG ("AS IS") VÀ SẴN CÓ ("AS AVAILABLE"), KHÔNG ĐI KÈM BẤT KỲ BẢO ĐẢM NÀO — DÙ RÕ RÀNG HAY NGỤ Ý — BAO GỒM NHƯNG KHÔNG GIỚI HẠN Ở BẢO ĐẢM VỀ KHẢ NĂNG THƯƠNG MẠI, SỰ PHÙ HỢP CHO MỘT MỤC ĐÍCH CỤ THỂ, TÍNH KHÔNG XÂM PHẠM QUYỀN BÊN THỨ BA, TÍNH CHÍNH XÁC TUYỆT ĐỐI, HOẶC HOẠT ĐỘNG LIÊN TỤC KHÔNG GIÁN ĐOẠN. BẠN TỰ CHỊU MỌI RỦI RO KHI SỬ DỤNG CÔNG CỤ VÀ CÓ TRÁCH NHIỆM TỰ KIỂM TRA TỆP XUẤT RA CŨNG NHƯ SAO LƯU BẢN GỐC.
+            </div>
+          </section>
+
+          <section id="liability" class="legal-sec">
+            <h2>7. Giới hạn Trách nhiệm Pháp lý</h2>
+            <div class="caps-notice">
+              TRONG MỌI TRƯỜNG HỢP VÀ TRONG PHẠM VI TỐI ĐA PHÁP LUẬT CHO PHÉP, NHÀ PHÁT TRIỂN (VANKHOA) VÀ NHỮNG NGƯỜI ĐÓNG GÓP MÃ NGUỒN SẼ KHÔNG CHỊU TRÁCH NHIỆM PHÁP LÝ ĐỐI VỚI BẤT KỲ THIỆT HẠI TRỰC TIẾP, GIÁN TIẾP, NGẪU NHIÊN, ĐẶC BIỆT, HỆ QUẢ HOẶC MANG TÍNH TRỪNG PHẠT NÀO — BAO GỒM MẤT DỮ LIỆU, GIẢM CHẤT LƯỢNG TỆP, MẤT LỢI NHUẬN, KHÓA/ĐÌNH CHỈ TÀI KHOẢN TRÊN NỀN TẢNG BÊN THỨ BA, XỬ PHẠT HÀNH CHÍNH HOẶC TRANH CHẤP PHÁP LÝ TỪ BÊN THỨ BA — PHÁT SINH TỪ HOẶC LIÊN QUAN ĐẾN VIỆC SỬ DỤNG HAY KHÔNG THỂ SỬ DỤNG REMOVELAYER, NGAY CẢ KHI ĐÃ ĐƯỢC CẢNH BÁO TRƯỚC VỀ KHẢ NĂNG XẢY RA THIỆT HẠI ĐÓ.
+            </div>
+            <p>Tại các khu vực pháp lý không cho phép loại trừ hoàn toàn một số bảo đảm ngụ ý hoặc giới hạn trách nhiệm nhất định, trách nhiệm tối đa của nhà phát triển (nếu có) sẽ được giới hạn ở mức thấp nhất mà pháp luật hiện hành cho phép (bằng 0 VND / 0 USD đối với phần mềm cung cấp miễn phí).</p>
+          </section>
+
+          <section id="indemnity" class="legal-sec">
+            <h2>8. Nghĩa vụ Bồi hoàn (Indemnification)</h2>
+            <p>Bạn đồng ý bảo vệ, bồi hoàn và miễn trừ hoàn toàn trách nhiệm cho nhà phát triển (<strong>VanKhoa</strong>) khỏi mọi khiếu nại, yêu cầu bồi thường, tổn thất, trách nhiệm pháp lý, tiền phạt, chi phí tố tụng và phí luật sư hợp lý phát sinh từ hoặc liên quan đến: (a) việc bạn sử dụng hoặc lạm dụng RemoveLayer; (b) việc bạn vi phạm bất kỳ quy định nào trong Điều khoản này; (c) việc bạn xâm phạm bản quyền, quyền sở hữu trí tuệ, quyền riêng tư hoặc điều khoản dịch vụ của bất kỳ cá nhân, tổ chức hay nền tảng bên thứ ba nào; hoặc (d) mọi tranh chấp liên quan đến hình ảnh do bạn xử lý và phát tán.</p>
+          </section>
+
+          <section id="takedown" class="legal-sec">
+            <h2>9. Thông báo Bản quyền, Báo cáo Lạm dụng &amp; Liên hệ</h2>
+            <p>Nhà phát triển tôn trọng quyền sở hữu trí tuệ và các tiêu chuẩn minh bạch nội dung số. Nếu bạn là chủ sở hữu quyền, đại diện pháp lý hoặc đại diện nền tảng có thắc mắc, yêu cầu làm rõ hoặc thông báo liên quan đến bản quyền / nhãn hiệu / tuân thủ đối với kho mã nguồn RemoveLayer, vui lòng gửi thông báo chính thức qua:</p>
+            <ul>
+              <li><strong>Kênh tiếp nhận chính thức (GitHub Issues):</strong> <a href="https://github.com/emlavankhoahienma-hue/removelayer/issues" target="_blank" rel="noopener">github.com/emlavankhoahienma-hue/removelayer/issues</a></li>
+              <li><strong>Kho mã nguồn dự án:</strong> <a href="https://github.com/emlavankhoahienma-hue/removelayer" target="_blank" rel="noopener">github.com/emlavankhoahienma-hue/removelayer</a></li>
+            </ul>
+            <p>Mọi thông báo thiện chí và có căn cứ sẽ được xem xét và phản hồi kịp thời.</p>
+          </section>
+
+          <section id="general" class="legal-sec">
+            <h2>10. Điều khoản Chung, Sửa đổi &amp; Hiệu lực Từng phần</h2>
+            <p>10.1. <strong>Hiệu lực từng phần (Severability):</strong> Nếu bất kỳ điều khoản nào trong tài liệu này bị cơ quan có thẩm quyền tuyên bố vô hiệu hoặc không thể thực thi, phần đó sẽ được giới hạn ở mức tối thiểu cần thiết và toàn bộ các điều khoản còn lại vẫn giữ nguyên đầy đủ hiệu lực pháp lý.</p>
+            <p>10.2. <strong>Quyền sửa đổi hoặc ngừng cung cấp:</strong> Nhà phát triển có quyền cập nhật Điều khoản, Chính sách này hoặc thay đổi, tạm ngừng, chấm dứt cung cấp phiên bản web bất kỳ lúc nào mà không cần thông báo trước. Việc tiếp tục sử dụng sau khi cập nhật đồng nghĩa bạn chấp thuận phiên bản mới.</p>
+            <p>10.3. <strong>Toàn bộ thỏa thuận:</strong> Tài liệu này cấu thành toàn bộ thỏa thuận giữa bạn và nhà phát triển (<strong>VanKhoa</strong>) liên quan đến việc sử dụng RemoveLayer.</p>
+          </section>
+        `,
+      },
+
+      en: {
+        title: 'RemoveLayer — Terms of Service, Privacy Policy & Processing Scope',
+        back: '← Back to tool',
+        tocTitle: 'Contents',
+        toc: [
+          ['terms', '1. Acceptance of Terms'],
+          ['scope', '2. Technical Nature & Limits'],
+          ['acceptable-use', '3. Acceptable Use & Prohibitions'],
+          ['ip-affiliation', '4. IP & Non-Affiliation'],
+          ['privacy', '5. Local-Only Privacy Policy'],
+          ['warranty', '6. Disclaimer of Warranties'],
+          ['liability', '7. Limitation of Liability'],
+          ['indemnity', '8. Indemnification'],
+          ['takedown', '9. Copyright Notices & Contact'],
+          ['general', '10. General Provisions'],
+        ],
+        html: `
+          <h1>Terms of Service, Privacy Policy &amp; Technical Scope</h1>
+          <div class="legal-meta-bar">
+            <span>Effective: December 2026 · Version 1.0</span>
+            <span>Independent Developer: <strong>VanKhoa</strong></span>
+          </div>
+          <p class="legal-lead">
+            This document governs your access to and use of the <strong>RemoveLayer</strong> web application, desktop application, CLI, and source code. By accessing, downloading, or processing any file with RemoveLayer, you confirm that you have read, understood, and agree to be bound by all provisions below. If you do not agree, do not use this tool.
+          </p>
+
+          <section id="terms" class="legal-sec">
+            <h2>1. Acceptance of Terms &amp; Eligibility</h2>
+            <p>1.1. <strong>Coverage:</strong> These Terms govern all distributions of RemoveLayer, including the static browser application (<code>emlavankhoahienma-hue.github.io/removelayer</code>), localhost server, desktop interface, and command-line utility.</p>
+            <p>1.2. <strong>Capacity:</strong> You represent that you have reached the age of legal majority (or have valid parental/guardian authorization) and possess legal capacity to enter into these Terms under the laws of your jurisdiction.</p>
+            <p>1.3. <strong>Neutral Local Utility:</strong> RemoveLayer is a free, general-purpose local image privacy and file-preparation utility designed to help users inspect and remove embedded device/personal metadata (such as GPS coordinates, camera identifiers, timestamps, thumbnails, and embedded comments) before sharing their own lawfully owned images.</p>
+          </section>
+
+          <section id="scope" class="legal-sec">
+            <h2>2. Technical Nature &amp; Honest Measurement Limits</h2>
+            <div class="callout-box">
+              <strong>Mandatory Technical Honesty Notice:</strong> RemoveLayer reports <strong>ONLY</strong> objective metrics directly measured on the final output file: which metadata/container segments were stripped, whether ICC color profile / DPI / pixel dimensions / alpha transparency were preserved, and whether automated visual quality metrics (SSIM, PSNR, global and flat-region CIEDE2000, banding, border shift, seams, and texture retention) passed threshold checks.
+            </div>
+            <p>2.1. <strong>No Verification Against Third-Party Detectors:</strong> Third-party watermarking, content-authenticity, and provenance detection systems are proprietary, non-public, and evolve continuously. RemoveLayer does <strong>not test against, verify, warrant, or represent</strong> that any third-party watermark or provenance signal has been completely removed or will evade any third-party detector.</p>
+            <p>2.2. <strong>Automated Quality Fallback:</strong> Every processed image is evaluated automatically before output. If quality limits cannot be satisfied (including when a web browser's native JPEG encoder forces 4:2:0 chroma subsampling on a 4:4:4 JPEG), the tool returns the untouched original file rather than outputting a degraded image.</p>
+            <p>2.3. <strong>No Legal Advice:</strong> Nothing in this tool or document constitutes formal legal advice.</p>
+          </section>
+
+          <section id="acceptable-use" class="legal-sec">
+            <h2>3. Acceptable Use Policy &amp; Strictly Prohibited Conduct</h2>
+            <p>You may use RemoveLayer solely for lawful purposes on images you own or have explicit legal authorization to process. You are <strong>STRICTLY PROHIBITED</strong> from using RemoveLayer to:</p>
+            <ul>
+              <li><strong>Infringe Copyright or Alter Copyright Management Information (CMI):</strong> Remove, alter, or conceal author attribution, licensing terms, stock-media rights notices, or copyright management information with the intent to induce, enable, facilitate, or conceal copyright infringement in violation of <em>17 U.S.C. § 1202 (U.S. DMCA)</em>, the <em>Vietnam Intellectual Property Law</em>, the <em>EU Copyright Directive (DSM)</em>, or equivalent laws worldwide.</li>
+              <li><strong>Engage in Fraud, Misrepresentation, or Deceptive Media:</strong> Falsely present AI-generated or synthetic media as authentic journalistic photography, legal/court evidence, medical/financial records, or official documents; commit impersonation, defamation, or disinformation; or evade legally mandated synthetic-content disclosure rules (including under the <em>EU AI Act</em> or applicable national laws).</li>
+              <li><strong>Violate Third-Party Platform Rules:</strong> Circumvent or breach the Terms of Service, upload rules, or content-authenticity policies of any social network, publisher, marketplace, or third-party service.</li>
+              <li><strong>Process Illegal or Harmful Content:</strong> Process unlawful, non-consensual, abusive, or harmful imagery of any kind.</li>
+            </ul>
+            <p><strong>Sole User Responsibility:</strong> You bear sole and exclusive legal responsibility for the images you process and for how you store, publish, distribute, or share any output files.</p>
+          </section>
+
+          <section id="ip-affiliation" class="legal-sec">
+            <h2>4. Intellectual Property, Trademarks &amp; Non-Affiliation Disclaimer</h2>
+            <p>4.1. <strong>No Affiliation or Endorsement:</strong> RemoveLayer is an independent open-source project developed by <strong>VanKhoa</strong>. It is <strong>not affiliated with, endorsed by, sponsored by, authorized by, or associated with</strong> Google, OpenAI, Adobe, the Coalition for Content Provenance and Authenticity (C2PA), Meta, Microsoft, Apple, Midjourney, or any third-party platform or watermark vendor.</p>
+            <p>4.2. <strong>Third-Party Standards &amp; Marks:</strong> References to technical standards and formats (JPEG, PNG, WebP, EXIF, XMP, IPTC, ICC, C2PA) are strictly descriptive for technical interoperability and remain the property of their respective owners.</p>
+            <p>4.3. <strong>Your Content Ownership:</strong> RemoveLayer claims zero ownership or license rights over your images. You retain 100% ownership of your files at all times.</p>
+          </section>
+
+          <section id="privacy" class="legal-sec">
+            <h2>5. Privacy Policy &amp; 100% Local Processing Architecture</h2>
+            <p>5.1. <strong>Zero-Upload On-Device Execution:</strong> In browser and desktop modes, all binary metadata inspection, pixel processing, and quality measurements execute exclusively in local device memory (RAM). <strong>Zero image bytes, filenames, EXIF tags, or GPS coordinates are ever uploaded to the developer or any third-party processing server.</strong></p>
+            <p>5.2. <strong>Minimal Local Preferences:</strong> The web interface stores only a single browser <code>localStorage</code> preference (<code>removelayer_lang</code>) to remember your UI language (VI/EN). RemoveLayer uses no user accounts, no advertising cookies, no cross-site tracking pixels, and no image telemetry.</p>
+            <p>5.3. <strong>Static Hosting Transparency:</strong> Static website files (HTML/CSS/JS) are served via <strong>GitHub Pages</strong> (GitHub, Inc.). Standard HTTP access logs (such as IP address and request timestamp when fetching static assets) are governed by GitHub's Privacy Statement. Your image files remain strictly isolated inside your browser and never pass through GitHub servers.</p>
+            <p>5.4. <strong>Data Protection Alignment:</strong> Because the developer collects, transmits, and stores zero user image data, this architecture aligns with data-minimization principles under the <em>EU GDPR</em>, <em>California CCPA/CPRA</em>, and <em>Vietnam Decree 13/2023/ND-CP</em>.</p>
+            <p>5.5. <strong>Original Files Untouched:</strong> RemoveLayer never overwrites, deletes, or moves your original image files.</p>
+          </section>
+
+          <section id="warranty" class="legal-sec">
+            <h2>6. Disclaimer of Warranties ("AS-IS" &amp; "AS-AVAILABLE")</h2>
+            <div class="caps-notice">
+              TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, REMOVELAYER AND ITS SOURCE CODE AND DOCUMENTATION ARE PROVIDED "AS IS" AND "AS AVAILABLE", WITH ALL FAULTS AND WITHOUT WARRANTY OF ANY KIND — EXPRESS, IMPLIED, OR STATUTORY — INCLUDING WITHOUT LIMITATION ANY IMPLIED WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE, NON-INFRINGEMENT, ACCURACY, OR UNINTERRUPTED AVAILABILITY. YOU ASSUME ALL RISK ARISING FROM USE OF THE SOFTWARE AND ARE SOLELY RESPONSIBLE FOR VERIFYING OUTPUTS AND MAINTAINING BACKUPS OF ORIGINAL FILES.
+            </div>
+          </section>
+
+          <section id="liability" class="legal-sec">
+            <h2>7. Limitation of Liability</h2>
+            <div class="caps-notice">
+              TO THE FULLEST EXTENT PERMITTED BY LAW, IN NO EVENT SHALL THE DEVELOPER (VANKHOA) OR ANY CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL, EXEMPLARY, OR PUNITIVE DAMAGES — INCLUDING LOSS OF DATA, IMAGE DEGRADATION, LOSS OF PROFITS, THIRD-PARTY ACCOUNT SUSPENSION OR TERMINATION, REGULATORY FINES, OR THIRD-PARTY LEGAL CLAIMS — ARISING OUT OF OR RELATING TO YOUR USE OF OR INABILITY TO USE REMOVELAYER, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+            </div>
+            <p>Where applicable law does not permit complete exclusion of certain warranties or liabilities, the developer's aggregate liability shall be limited to the minimum extent permitted by law (zero USD / zero VND for free open-source software).</p>
+          </section>
+
+          <section id="indemnity" class="legal-sec">
+            <h2>8. Indemnification</h2>
+            <p>You agree to defend, indemnify, and hold harmless the developer (<strong>VanKhoa</strong>) from and against any and all claims, demands, damages, losses, liabilities, regulatory penalties, costs, and reasonable attorneys' fees arising out of or relating to: (a) your use or misuse of RemoveLayer; (b) your breach of these Terms; (c) your infringement or violation of any copyright, intellectual property, privacy right, or platform policy of any third party; or (d) any dispute involving images processed or distributed by you.</p>
+          </section>
+
+          <section id="takedown" class="legal-sec">
+            <h2>9. Copyright Notices, Abuse Reports &amp; Contact</h2>
+            <p>The developer respects intellectual property rights and digital provenance standards. Rights holders, legal representatives, or platforms wishing to submit a formal inquiry, trademark notice, or takedown request regarding this repository may contact the developer directly through:</p>
+            <ul>
+              <li><strong>Official Notice Channel (GitHub Issues):</strong> <a href="https://github.com/emlavankhoahienma-hue/removelayer/issues" target="_blank" rel="noopener">github.com/emlavankhoahienma-hue/removelayer/issues</a></li>
+              <li><strong>Project Repository:</strong> <a href="https://github.com/emlavankhoahienma-hue/removelayer" target="_blank" rel="noopener">github.com/emlavankhoahienma-hue/removelayer</a></li>
+            </ul>
+            <p>Good-faith, substantiated notices will be reviewed and addressed promptly.</p>
+          </section>
+
+          <section id="general" class="legal-sec">
+            <h2>10. Severability, Modifications &amp; Entire Agreement</h2>
+            <p>10.1. <strong>Severability:</strong> If any provision of these Terms is held invalid or unenforceable, such provision shall be limited to the minimum extent necessary and all remaining provisions shall continue in full force and effect.</p>
+            <p>10.2. <strong>Modifications &amp; Discontinuation:</strong> The developer reserves the right to revise these Terms or modify, suspend, or discontinue the web tool at any time without prior notice. Continued use after changes constitutes acceptance of the revised Terms.</p>
+            <p>10.3. <strong>Entire Agreement:</strong> This document constitutes the entire legal agreement between you and the developer (<strong>VanKhoa</strong>) regarding your use of RemoveLayer.</p>
+          </section>
+        `,
+      },
+    };
+
+    function getInitialLang() {
+      const p = new URLSearchParams(location.search).get('lang');
+      if (p === 'en' || p === 'vi') return p;
+      try {
+        const s = localStorage.getItem('removelayer_lang');
+        if (s === 'en' || s === 'vi') return s;
+      } catch {}
+      return 'vi';
+    }
+
+    let currentLang = getInitialLang();
+
+    function renderDoc() {
+      const d = DOCS[currentLang] || DOCS.vi;
+      document.documentElement.lang = currentLang;
+      document.title = d.title;
+      document.getElementById('backBtn').textContent = d.back;
+      document.getElementById('backBtn').href = `./index.html?lang=${currentLang}`;
+      document.getElementById('langLabel').textContent = currentLang === 'vi' ? 'VI' : 'EN';
+      document.getElementById('tocTitle').textContent = d.tocTitle;
+      document.getElementById('tocNav').innerHTML = d.toc
+        .map(([id, label]) => `<a href="#${id}">${label}</a>`)
+        .join('');
+      document.getElementById('legalContent').innerHTML = d.html;
+    }
+
+    document.getElementById('langToggleBtn').addEventListener('click', () => {
+      currentLang = currentLang === 'vi' ? 'en' : 'vi';
+      try { localStorage.setItem('removelayer_lang', currentLang); } catch {}
+      renderDoc();
+    });
+
+    renderDoc();
+    if (location.hash) {
+      setTimeout(() => {
+        const target = document.querySelector(location.hash);
+        if (target) target.scrollIntoView();
+      }, 40);
+    }
+  </script>
+</body>
+</html>

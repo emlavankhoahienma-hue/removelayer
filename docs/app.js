@@ -1,8 +1,65 @@
-import { inspectBrowserFile, processBrowserFile } from './engine.js?v=2';
-import { TRANSLATIONS } from './i18n.js?v=2';
+import { inspectBrowserFile, processBrowserFile } from './engine.js?v=3';
+import { TRANSLATIONS } from './i18n.js?v=3';
 
 const isDesktop = () => Boolean(window.pywebview && window.pywebview.api);
 const webSessionId = 's_' + Math.random().toString(36).slice(2, 10);
+
+// Dedicated Web Worker runner (keeps UI 60fps responsive & prevents tab freezes on mobile/desktop)
+let workerInstance = null;
+let workerFailed = false;
+let workerReqId = 1;
+const workerPending = new Map();
+
+function canUseWorker() {
+  return !workerFailed && typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined';
+}
+
+function getWorker() {
+  if (!canUseWorker()) return null;
+  if (!workerInstance) {
+    try {
+      workerInstance = new Worker('./worker.js?v=3', { type: 'module' });
+      workerInstance.onmessage = (e) => {
+        const { id, ok, outputBuffer, outputMime, report, error } = e.data;
+        const job = workerPending.get(id);
+        if (!job) return;
+        workerPending.delete(id);
+        if (ok) job.resolve({ outputBlob: new Blob([outputBuffer], { type: outputMime }), report });
+        else job.reject(new Error(error || 'Worker processing error'));
+      };
+      workerInstance.onerror = () => {
+        workerFailed = true;
+        workerInstance = null;
+        for (const [, job] of workerPending) job.reject(new Error('WORKER_UNAVAILABLE'));
+        workerPending.clear();
+      };
+    } catch {
+      workerFailed = true;
+      workerInstance = null;
+    }
+  }
+  return workerInstance;
+}
+
+async function processInBrowserOptimized(file, presetKey, options = {}) {
+  const worker = getWorker();
+  if (worker) {
+    try {
+      const buf = await file.arrayBuffer();
+      const id = workerReqId++;
+      return await new Promise((resolve, reject) => {
+        workerPending.set(id, { resolve, reject });
+        worker.postMessage(
+          { id, buffer: buf, filename: file.name, mimeType: file.type, presetKey, options },
+          [buf]
+        );
+      });
+    } catch (err) {
+      if (String(err && err.message) !== 'WORKER_UNAVAILABLE') throw err;
+    }
+  }
+  return processBrowserFile(file, presetKey, options);
+}
 
 function detectInitialLang() {
   const urlLang = new URLSearchParams(location.search).get('lang');
@@ -16,15 +73,14 @@ function detectInitialLang() {
 
 const state = {
   lang: detectInitialLang(),
-  runtime: 'browser', // 'desktop' | 'localhost' | 'browser'
+  runtime: 'browser',
   preset: 'balanced',
   defaultOutputDir: '',
   outputDir: '',
   lastBatchDir: '',
-  items: [], // { id, path, file, beforeUrl, afterUrl, outputBlob, inspection, report, error, working, expandedMode: null|'meta'|'tech' }
+  items: [], // { id, path, file, thumbUrl, afterServerUrl, outputBlob, inspection, report, error, working, expandedMode }
   running: false,
-  comparePct: 50,
-  activeModalKey: null,
+  compareUrlsToRevoke: [],
 };
 
 function t(key, ...args) {
@@ -51,11 +107,13 @@ function applyLanguage() {
   });
   document.getElementById('headerLangLabel').textContent = state.lang === 'vi' ? 'VI' : 'EN';
   document.getElementById('footerLangLabel').textContent = t('langButton');
+  // Keep legal page links carrying current language parameter
+  document.querySelectorAll('a[data-legal-hash]').forEach(a => {
+    const hash = a.dataset.legalHash || '';
+    a.href = `./legal.html?lang=${state.lang}${hash ? '#' + hash : ''}`;
+  });
   updatePresetUI();
   renderWorkspace();
-  if (state.activeModalKey && document.getElementById('legalModal').classList.contains('open')) {
-    openLegalModal(state.activeModalKey);
-  }
 }
 
 function toggleLanguage() {
@@ -67,7 +125,7 @@ function toggleLanguage() {
 document.getElementById('headerLangBtn').addEventListener('click', toggleLanguage);
 document.getElementById('footerLangBtn').addEventListener('click', toggleLanguage);
 
-// Preset Segmented Control with smooth sliding indicator
+// Preset Segmented Control
 const PRESET_INDEX = { high_fidelity: 0, balanced: 1, strong: 2 };
 const PRESET_DESC_KEY = {
   high_fidelity: 'presetDescHigh',
@@ -92,7 +150,7 @@ document.querySelectorAll('#presetControl .seg-btn').forEach(btn => {
   });
 });
 
-// Runtime detection (Desktop / Localhost / Static Browser)
+// Runtime detection
 async function detectRuntime() {
   const outBar = document.getElementById('localOutputBar');
   const outInput = document.getElementById('outputPath');
@@ -130,7 +188,7 @@ async function detectRuntime() {
           return;
         }
       }
-    } catch { /* fall through */ }
+    } catch { /* static browser fallback */ }
   }
 
   state.runtime = 'browser';
@@ -143,44 +201,40 @@ document.querySelectorAll('.faq-q').forEach(btn => {
   });
 });
 
-// Legal Modals
-const legalModal = document.getElementById('legalModal');
-function openLegalModal(key) {
-  state.activeModalKey = key;
-  const map = {
-    privacy: ['modalPrivacyTitle', 'modalPrivacyHtml'],
-    terms: ['modalTermsTitle', 'modalTermsHtml'],
-    scope: ['modalScopeTitle', 'modalScopeHtml'],
-  };
-  const [titleK, htmlK] = map[key] || map.terms;
-  document.getElementById('modalTitle').textContent = t(titleK);
-  document.getElementById('modalBody').innerHTML = t(htmlK);
-  legalModal.classList.add('open');
-}
-function closeLegalModal() { legalModal.classList.remove('open'); }
-
-document.querySelectorAll('[data-modal]').forEach(btn => {
-  btn.addEventListener('click', () => openLegalModal(btn.dataset.modal));
-});
-document.getElementById('closeModalBtn').addEventListener('click', closeLegalModal);
-document.getElementById('agreeModalBtn').addEventListener('click', closeLegalModal);
-legalModal.addEventListener('click', (e) => { if (e.target === legalModal) closeLegalModal(); });
-
-// Compare Modal
+// Compare Modal (creates full-res preview URLs ONLY while open, revokes immediately on close -> zero memory leak!)
 const compareModal = document.getElementById('compareModal');
-function closeCompareModal() { compareModal.classList.remove('open'); }
+function closeCompareModal() {
+  compareModal.classList.remove('open');
+  document.getElementById('compareBody').innerHTML = '';
+  for (const u of state.compareUrlsToRevoke) URL.revokeObjectURL(u);
+  state.compareUrlsToRevoke = [];
+}
 document.getElementById('closeCompareBtn').addEventListener('click', closeCompareModal);
 compareModal.addEventListener('click', (e) => { if (e.target === compareModal) closeCompareModal(); });
 
 function openCompareModal(item) {
-  if (!item.beforeUrl || !item.afterUrl) return;
-  state.comparePct = 50;
+  let beforeSrc = null;
+  let afterSrc = null;
+  state.compareUrlsToRevoke = [];
+
+  if (item.file) {
+    beforeSrc = URL.createObjectURL(item.file);
+    state.compareUrlsToRevoke.push(beforeSrc);
+  }
+  if (item.outputBlob) {
+    afterSrc = URL.createObjectURL(item.outputBlob);
+    state.compareUrlsToRevoke.push(afterSrc);
+  } else if (item.afterServerUrl) {
+    afterSrc = item.afterServerUrl;
+  }
+
+  if (!beforeSrc || !afterSrc) return;
   document.getElementById('compareTitle').textContent = `${t('compareTitle')} — ${item.report ? item.report.filename : item.path}`;
   document.getElementById('compareBody').innerHTML = `
     <div id="compareStage" class="compare-stage">
-      <img src="${item.beforeUrl}" alt="${esc(t('compareLeft'))}" draggable="false" />
+      <img src="${beforeSrc}" alt="${esc(t('compareLeft'))}" draggable="false" />
       <div id="compareAfterLayer" class="compare-after-layer" style="clip-path: inset(0 0 0 50%);">
-        <img src="${item.afterUrl}" alt="${esc(t('compareRight'))}" draggable="false" />
+        <img src="${afterSrc}" alt="${esc(t('compareRight'))}" draggable="false" />
       </div>
       <div id="compareLine" class="compare-line" style="left: 50%;">
         <div class="compare-knob">↔</div>
@@ -209,7 +263,7 @@ function openCompareModal(item) {
   stage.addEventListener('pointerup', () => { dragging = false; });
 }
 
-// File & Folder Ingestion
+// File & Folder Ingestion (generates tiny 128px thumbnails so mobile browsers never run out of GPU memory!)
 async function collectEntryFiles(entry, prefix = '') {
   if (entry.isFile) {
     return new Promise(resolve => {
@@ -246,23 +300,26 @@ async function ingestBrowserFiles(fileEntries) {
 
     if (state.runtime === 'localhost') {
       try {
-        const resp = await fetch('/api/inspect-upload', {
-          method: 'POST',
-          headers: {
-            'X-Filename': encodeURIComponent(file.name),
-            'X-Relative-Path': encodeURIComponent(relPath || file.name),
-            'X-Session-Id': encodeURIComponent(webSessionId),
-          },
-          body: file,
-        });
+        const [{ thumbBlob }, resp] = await Promise.all([
+          inspectBrowserFile(file).catch(() => ({ thumbBlob: null })),
+          fetch('/api/inspect-upload', {
+            method: 'POST',
+            headers: {
+              'X-Filename': encodeURIComponent(file.name),
+              'X-Relative-Path': encodeURIComponent(relPath || file.name),
+              'X-Session-Id': encodeURIComponent(webSessionId),
+            },
+            body: file,
+          }),
+        ]);
         const data = await resp.json();
         if (data.skipped) continue;
         added.push({
           id: data.path || `${file.name}_${Date.now()}_${Math.random()}`,
           path: data.path,
           file,
-          beforeUrl: URL.createObjectURL(file),
-          afterUrl: null,
+          thumbUrl: thumbBlob ? URL.createObjectURL(thumbBlob) : null,
+          afterServerUrl: null,
           outputBlob: null,
           inspection: data.inspection,
           report: null,
@@ -275,8 +332,8 @@ async function ingestBrowserFiles(fileEntries) {
           id: `${file.name}_${Date.now()}`,
           path: file.name,
           file,
-          beforeUrl: null,
-          afterUrl: null,
+          thumbUrl: null,
+          afterServerUrl: null,
           outputBlob: null,
           inspection: null,
           report: null,
@@ -287,13 +344,13 @@ async function ingestBrowserFiles(fileEntries) {
       }
     } else {
       try {
-        const { inspection } = await inspectBrowserFile(file);
+        const { inspection, thumbBlob } = await inspectBrowserFile(file);
         added.push({
           id: `${relPath || file.name}_${file.size}_${file.lastModified}`,
           path: relPath || file.name,
           file,
-          beforeUrl: URL.createObjectURL(file),
-          afterUrl: null,
+          thumbUrl: thumbBlob ? URL.createObjectURL(thumbBlob) : null,
+          afterServerUrl: null,
           outputBlob: null,
           inspection,
           report: null,
@@ -306,8 +363,8 @@ async function ingestBrowserFiles(fileEntries) {
           id: `${file.name}_${Date.now()}`,
           path: file.name,
           file,
-          beforeUrl: null,
-          afterUrl: null,
+          thumbUrl: null,
+          afterServerUrl: null,
           outputBlob: null,
           inspection: null,
           report: null,
@@ -341,8 +398,8 @@ window.onNativeFilesDropped = function (items) {
     id: it.path,
     path: it.path,
     file: null,
-    beforeUrl: null,
-    afterUrl: null,
+    thumbUrl: null,
+    afterServerUrl: null,
     outputBlob: null,
     inspection: it.inspection,
     report: null,
@@ -440,8 +497,7 @@ document.getElementById('openOutBtn').addEventListener('click', async () => {
 document.getElementById('clearBtn').addEventListener('click', () => {
   if (state.running) return;
   for (const it of state.items) {
-    if (it.beforeUrl) URL.revokeObjectURL(it.beforeUrl);
-    if (it.afterUrl && it.afterUrl.startsWith('blob:')) URL.revokeObjectURL(it.afterUrl);
+    if (it.thumbUrl) URL.revokeObjectURL(it.thumbUrl);
   }
   state.items = [];
   renderWorkspace();
@@ -497,7 +553,6 @@ document.getElementById('exportCsvBtn').addEventListener('click', () => {
   downloadBlob(new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' }), 'removelayer_report.csv');
 });
 
-// Clean Beginner-First Workspace Renderer
 function renderDrawerHtml(it) {
   if (!it.expandedMode) return '';
 
@@ -546,7 +601,7 @@ function renderDrawerHtml(it) {
           <div class="tech-cell"><div class="tech-k">${esc(t('techSummaryColor'))}</div><div class="tech-v">${m.delta_e_mean} / P99 ${m.delta_e_p99} / Max ${m.delta_e_max}</div></div>
           <div class="tech-cell"><div class="tech-k">${esc(t('techSummaryFlat'))}</div><div class="tech-v">ΔE ${m.flat_delta_e_mean} · Banding ${m.flat_banding_index}</div></div>
           <div class="tech-cell"><div class="tech-k">${esc(t('techSummaryKeep'))}</div><div class="tech-v">${inv.icc_preserved ? t('techYes') : t('techNo')} · ${inv.dimensions_actual[0]}×${inv.dimensions_actual[1]}</div></div>
-          <div class="tech-cell"><div class="tech-k">Border / Seam</div><div class="tech-v">ΔL ${m.border_luma_shift} · Seam ${m.seam_ratio}</div></div>
+          <div class="tech-cell"><div class="tech-k">Border / Seam / Time</div><div class="tech-v">ΔL ${m.border_luma_shift} · ${m.seam_ratio} · ${r.elapsed_ms}ms</div></div>
         </div>
         ${failRows}
         <div class="drawer-foot">
@@ -601,8 +656,8 @@ function renderWorkspace() {
       }
     }
 
-    const thumbHtml = (it.afterUrl || it.beforeUrl)
-      ? `<img class="item-thumb" src="${it.afterUrl || it.beforeUrl}" alt="" />`
+    const thumbHtml = it.thumbUrl
+      ? `<img class="item-thumb" src="${it.thumbUrl}" alt="" />`
       : `<div class="item-thumb" aria-hidden="true"></div>`;
 
     let primaryActions = '';
@@ -613,7 +668,7 @@ function renderWorkspace() {
       } else if (canDl) {
         primaryActions += `<button class="btn btn-primary btn-sm js-dl-one" data-idx="${idx}" type="button">${esc(t('btnDownload'))}</button>`;
       }
-      if (it.beforeUrl && it.afterUrl) {
+      if (it.file && (it.outputBlob || it.afterServerUrl)) {
         primaryActions += `<button class="btn btn-secondary btn-sm js-compare" data-idx="${idx}" type="button">${esc(t('btnCompare'))}</button>`;
       }
     }
@@ -670,10 +725,8 @@ function renderWorkspace() {
     it.working = true;
     renderWorkspace();
     try {
-      const { outputBlob, report } = await processBrowserFile(it.file, state.preset, { forcePng: true });
+      const { outputBlob, report } = await processInBrowserOptimized(it.file, state.preset, { forcePng: true });
       it.outputBlob = outputBlob;
-      if (it.afterUrl && it.afterUrl.startsWith('blob:')) URL.revokeObjectURL(it.afterUrl);
-      it.afterUrl = URL.createObjectURL(outputBlob);
       it.report = report;
     } catch (err) {
       it.error = String(err);
@@ -699,7 +752,7 @@ window.onBatchProgress = function (idx, total, filename, report) {
       match.working = false;
       match.report = report;
       if (state.runtime === 'localhost' && report.output_path) {
-        match.afterUrl = `/api/file?path=${encodeURIComponent(report.output_path)}&t=${Date.now()}`;
+        match.afterServerUrl = `/api/file?path=${encodeURIComponent(report.output_path)}&t=${Date.now()}`;
       }
     }
     renderWorkspace();
@@ -716,7 +769,7 @@ window.onBatchDone = function (summary) {
       match.working = false;
       match.report = rep;
       if (state.runtime === 'localhost' && rep.output_path) {
-        match.afterUrl = `/api/file?path=${encodeURIComponent(rep.output_path)}&t=${Date.now()}`;
+        match.afterServerUrl = `/api/file?path=${encodeURIComponent(rep.output_path)}&t=${Date.now()}`;
       }
     }
   }
@@ -728,7 +781,7 @@ document.getElementById('runBtn').addEventListener('click', async () => {
   state.running = true;
   state.items.forEach(it => { it.working = true; });
   renderWorkspace();
-  setProgress(true, t('btnProcessing'), 4);
+  setProgress(true, t('btnProcessing'), 5);
 
   if (state.runtime === 'desktop') {
     await window.pywebview.api.start_batch(state.items.map(i => i.path), state.outputDir, state.preset);
@@ -769,27 +822,24 @@ document.getElementById('runBtn').addEventListener('click', async () => {
         renderWorkspace();
         return;
       }
-      setTimeout(poll, 300);
+      setTimeout(poll, 250);
     };
-    setTimeout(poll, 200);
+    setTimeout(poll, 180);
     return;
   }
 
-  // Browser-local processing loop
+  // Off-main-thread Web Worker batch loop (UI stays silky 60fps on phones & PCs!)
   const total = state.items.length;
   for (let i = 0; i < total; i++) {
     const it = state.items[i];
     if (!it.file || it.error) { it.working = false; continue; }
     setProgress(true, t('progressLabel', i + 1, total, it.file.name), Math.round((i / total) * 100));
-    await new Promise(r => setTimeout(r, 15));
     try {
-      const { outputBlob, report } = await processBrowserFile(it.file, state.preset);
+      const { outputBlob, report } = await processInBrowserOptimized(it.file, state.preset);
       it.outputBlob = outputBlob;
-      if (it.afterUrl && it.afterUrl.startsWith('blob:')) URL.revokeObjectURL(it.afterUrl);
-      it.afterUrl = URL.createObjectURL(outputBlob);
       it.report = report;
     } catch (err) {
-      it.error = String(err);
+      it.error = String(err && err.message ? err.message : err);
     }
     it.working = false;
     setProgress(true, t('progressLabel', i + 1, total, it.file.name), Math.round(((i + 1) / total) * 100));

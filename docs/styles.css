@@ -431,6 +431,7 @@ body {
   color: var(--ink-muted);
 }
 
+.consent-line a,
 .consent-line button {
   background: none;
   border: none;
@@ -442,6 +443,7 @@ body {
   cursor: pointer;
 }
 
+.consent-line a:hover,
 .consent-line button:hover { color: var(--ink); }
 
 /* Active Workspace (Clean, Visual, Beginner-First) */
@@ -988,6 +990,7 @@ td.mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-s
   font-size: 13.5px;
   font-weight: 500;
   color: var(--ink-secondary);
+  text-decoration: none;
   cursor: pointer;
 }
 
