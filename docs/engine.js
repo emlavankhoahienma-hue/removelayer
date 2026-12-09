@@ -913,11 +913,49 @@ function gradientMag(luma, w, h) {
 }
 
 function percentile(arr, p) {
-  if (!arr.length) return 0;
-  const copy = Float32Array.from(arr);
-  copy.sort();
-  const idx = Math.min(copy.length - 1, Math.max(0, Math.floor((p / 100) * (copy.length - 1))));
-  return copy[idx];
+  const len = arr.length;
+  if (!len) return 0;
+  // Fast deterministic strided sampling for very large images (> 260k pixels) keeps browser snappy on mobile
+  let sample;
+  if (len > 262144) {
+    const step = Math.ceil(len / 131072);
+    const outLen = Math.ceil(len / step);
+    sample = new Float32Array(outLen);
+    for (let i = 0, j = 0; i < len; i += step, j++) sample[j] = arr[i];
+  } else {
+    sample = Float32Array.from(arr);
+  }
+  sample.sort();
+  const idx = Math.min(sample.length - 1, Math.max(0, Math.floor((p / 100) * (sample.length - 1))));
+  return sample[idx];
+}
+
+function yieldToUi() {
+  return new Promise(resolve => setTimeout(resolve, 0));
+}
+
+function detectJpegSubsampling444(raw) {
+  if (raw.length < 20 || raw[0] !== 0xff || raw[1] !== 0xd8) return false;
+  let pos = 2;
+  while (pos + 4 <= raw.length) {
+    if (raw[pos] !== 0xff) break;
+    while (pos < raw.length && raw[pos] === 0xff) pos++;
+    if (pos >= raw.length) break;
+    const marker = raw[pos++];
+    if (marker === 0xda || marker === 0xd9) break;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+    const segLen = u16be(raw, pos);
+    if ((marker === 0xc0 || marker === 0xc1 || marker === 0xc2) && pos + 12 <= raw.length) {
+      const comps = raw[pos + 7];
+      if (comps >= 3 && pos + 8 + comps * 3 <= raw.length) {
+        const ySamp = raw[pos + 9]; // H<<4 | V; 0x11 means 1x1 (4:4:4)
+        return ySamp === 0x11;
+      }
+      return false;
+    }
+    pos += segLen;
+  }
+  return false;
 }
 
 function rgbToLabPixel(r, g, b) {
@@ -1440,7 +1478,7 @@ export async function inspectBrowserFile(file) {
   return { raw, inspection, decoded };
 }
 
-export async function processBrowserFile(file, presetKey = 'balanced') {
+export async function processBrowserFile(file, presetKey = 'balanced', options = {}) {
   const t0 = performance.now();
   const preset = PRESETS[presetKey] || PRESETS.balanced;
   const raw = new Uint8Array(await file.arrayBuffer());
@@ -1454,9 +1492,17 @@ export async function processBrowserFile(file, presetKey = 'balanced') {
     has_alpha: decoded.hasAlpha,
   };
 
+  await yieldToUi();
   const ref = analyzeReference(decoded.rgba, decoded.width, decoded.height);
-  const targetFmt = (before.format === 'JPEG' || before.format === 'PNG' || before.format === 'WEBP') ? before.format : 'PNG';
+  const isInput444Jpeg = before.format === 'JPEG' && detectJpegSubsampling444(raw);
+  const forcePng = Boolean(options.forcePng);
+  const targetFmt = forcePng
+    ? 'PNG'
+    : ((before.format === 'JPEG' || before.format === 'PNG' || before.format === 'WEBP') ? before.format : 'PNG');
   const mimeOut = targetFmt === 'JPEG' ? 'image/jpeg' : (targetFmt === 'WEBP' ? 'image/webp' : 'image/png');
+  const outFilename = forcePng && /\.jpe?g$/i.test(file.name)
+    ? file.name.replace(/\.jpe?g$/i, '.png')
+    : file.name;
 
   let strength = 1.0;
   let flatGuard = 1.0;
@@ -1468,13 +1514,14 @@ export async function processBrowserFile(file, presetKey = 'balanced') {
 
   for (let attempt = 1; attempt <= 5; attempt++) {
     attemptsCount = attempt;
+    await yieldToUi();
     const params = buildAdaptiveParams(ref.profile, preset, strength, flatGuard);
     const condRgba = conditionPixels(ref, params, preset.key);
     const encRaw = await encodeCanvasBytes(condRgba, decoded.width, decoded.height, targetFmt, jpegQ);
     const cleanBytes = await stripContainerMetadata(encRaw, targetFmt, before.icc_profile, before.dpi);
 
     const decOut = await decodeImageToCanvas(new Blob([cleanBytes], { type: mimeOut }), 1);
-    const afterIns = await inspectImageBytes(cleanBytes, file.name, { width: decOut.width, height: decOut.height, hasAlpha: decOut.hasAlpha });
+    const afterIns = await inspectImageBytes(cleanBytes, outFilename, { width: decOut.width, height: decOut.height, hasAlpha: decOut.hasAlpha });
     const metrics = evaluateMetrics(ref, decOut.rgba);
     const gate = checkGate(metrics, preset.thresholds);
     lastGate = gate;
@@ -1520,14 +1567,15 @@ export async function processBrowserFile(file, presetKey = 'balanced') {
   return {
     outputBlob: outBlob,
     report: {
-      filename: file.name,
+      filename: passed ? outFilename : file.name,
       preset_key: preset.key,
       preset_name: preset.name,
       engine_tier: 'browser_local',
-      engine_label: 'Xử lý trực tiếp trên trình duyệt (100% cục bộ)',
+      engine_label: 'Browser local',
       status: passed ? 'passed' : 'failed',
       passed,
       returned_original: !passed,
+      browser_444_hint: (!passed && isInput444Jpeg && !forcePng),
       elapsed_ms: Math.round(performance.now() - t0),
       orientation_original: before.orientation,
       orientation_normalized: before.orientation !== 1,

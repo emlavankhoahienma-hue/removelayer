@@ -1,27 +1,37 @@
-import {
-  HONESTY_STATEMENT,
-  PRESETS,
-  inspectBrowserFile,
-  processBrowserFile,
-} from './engine.js';
+import { inspectBrowserFile, processBrowserFile } from './engine.js?v=2';
+import { TRANSLATIONS } from './i18n.js?v=2';
 
 const isDesktop = () => Boolean(window.pywebview && window.pywebview.api);
 const webSessionId = 's_' + Math.random().toString(36).slice(2, 10);
 
+function detectInitialLang() {
+  const urlLang = new URLSearchParams(location.search).get('lang');
+  if (urlLang === 'en' || urlLang === 'vi') return urlLang;
+  try {
+    const saved = localStorage.getItem('removelayer_lang');
+    if (saved === 'en' || saved === 'vi') return saved;
+  } catch { /* ignore */ }
+  return 'vi';
+}
+
 const state = {
+  lang: detectInitialLang(),
   runtime: 'browser', // 'desktop' | 'localhost' | 'browser'
   preset: 'balanced',
-  presetsMeta: PRESETS,
   defaultOutputDir: '',
   outputDir: '',
   lastBatchDir: '',
-  lastReportHtml: '',
-  items: [], // { id, path, file, beforeUrl, afterUrl, outputBlob, inspection, report, error }
-  selectedIndex: -1,
-  activeTab: 'before',
+  items: [], // { id, path, file, beforeUrl, afterUrl, outputBlob, inspection, report, error, working, expandedMode: null|'meta'|'tech' }
   running: false,
   comparePct: 50,
+  activeModalKey: null,
 };
+
+function t(key, ...args) {
+  const dict = TRANSLATIONS[state.lang] || TRANSLATIONS.vi;
+  const val = dict[key];
+  return typeof val === 'function' ? val(...args) : (val ?? key);
+}
 
 function esc(str) {
   return String(str ?? '')
@@ -31,70 +41,47 @@ function esc(str) {
     .replace(/"/g, '&quot;');
 }
 
-function fmtBytes(n) {
-  if (!n) return '0 B';
-  if (n < 1024) return `${n} B`;
-  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1048576).toFixed(2)} MB`;
-}
-
-async function detectRuntimeAndInit() {
-  const statusEl = document.getElementById('engineStatus');
-  const outBar = document.getElementById('localOutputBar');
-  const outInput = document.getElementById('outputPath');
-  const pickOutBtn = document.getElementById('pickOutBtn');
-
-  if (isDesktop()) {
-    state.runtime = 'desktop';
-    const info = await window.pywebview.api.get_app_info();
-    state.presetsMeta = info.presets || PRESETS;
-    statusEl.textContent = info.capabilities.tier_label;
-    outBar.classList.add('visible');
-    outInput.readOnly = true;
-    outInput.placeholder = 'Tự động (thư mục con image_prep_output)';
-    pickOutBtn.style.display = 'inline-flex';
-    updatePresetUI();
-    return;
-  }
-
-  // Probe local Python backend ONLY when served from localhost/127.0.0.1 (avoids 404 on static hosting)
-  const isLocalHost = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
-  if (isLocalHost) {
-    try {
-      const res = await fetch('/api/info', { cache: 'no-store' });
-      if (res.ok) {
-        const ct = res.headers.get('content-type') || '';
-        if (ct.includes('application/json')) {
-          const info = await res.json();
-          if (info && info.capabilities) {
-            state.runtime = 'localhost';
-            state.presetsMeta = info.presets || PRESETS;
-            state.defaultOutputDir = info.default_output_dir || '';
-            statusEl.textContent = info.capabilities.tier_label;
-            outBar.classList.add('visible');
-            outInput.value = state.defaultOutputDir;
-            updatePresetUI();
-            return;
-          }
-        }
-      }
-    } catch {
-      // Fall through to 100% browser-local mode
-    }
-  }
-
-  state.runtime = 'browser';
-  state.presetsMeta = PRESETS;
-  statusEl.textContent = 'Xử lý trực tiếp trên trình duyệt (cục bộ)';
+function applyLanguage() {
+  document.documentElement.lang = state.lang;
+  document.title = t('pageTitle');
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    const key = el.dataset.i18n;
+    const dict = TRANSLATIONS[state.lang] || TRANSLATIONS.vi;
+    if (typeof dict[key] === 'string') el.textContent = dict[key];
+  });
+  document.getElementById('headerLangLabel').textContent = state.lang === 'vi' ? 'VI' : 'EN';
+  document.getElementById('footerLangLabel').textContent = t('langButton');
   updatePresetUI();
+  renderWorkspace();
+  if (state.activeModalKey && document.getElementById('legalModal').classList.contains('open')) {
+    openLegalModal(state.activeModalKey);
+  }
 }
+
+function toggleLanguage() {
+  state.lang = state.lang === 'vi' ? 'en' : 'vi';
+  try { localStorage.setItem('removelayer_lang', state.lang); } catch { /* ignore */ }
+  applyLanguage();
+}
+
+document.getElementById('headerLangBtn').addEventListener('click', toggleLanguage);
+document.getElementById('footerLangBtn').addEventListener('click', toggleLanguage);
+
+// Preset Segmented Control with smooth sliding indicator
+const PRESET_INDEX = { high_fidelity: 0, balanced: 1, strong: 2 };
+const PRESET_DESC_KEY = {
+  high_fidelity: 'presetDescHigh',
+  balanced: 'presetDescBalanced',
+  strong: 'presetDescStrong',
+};
 
 function updatePresetUI() {
+  const idx = PRESET_INDEX[state.preset] ?? 1;
+  document.getElementById('segIndicator').style.transform = `translateX(${idx * 100}%)`;
   document.querySelectorAll('#presetControl .seg-btn').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.preset === state.preset);
   });
-  const meta = state.presetsMeta[state.preset] || PRESETS[state.preset];
-  if (meta) document.getElementById('presetDesc').textContent = meta.description;
+  document.getElementById('presetDesc').textContent = t(PRESET_DESC_KEY[state.preset] || 'presetDescBalanced');
 }
 
 document.querySelectorAll('#presetControl .seg-btn').forEach(btn => {
@@ -105,69 +92,124 @@ document.querySelectorAll('#presetControl .seg-btn').forEach(btn => {
   });
 });
 
+// Runtime detection (Desktop / Localhost / Static Browser)
+async function detectRuntime() {
+  const outBar = document.getElementById('localOutputBar');
+  const outInput = document.getElementById('outputPath');
+  const pickOutBtn = document.getElementById('pickOutBtn');
+  const coreNotice = document.getElementById('coreNotice');
+
+  if (isDesktop()) {
+    state.runtime = 'desktop';
+    const info = await window.pywebview.api.get_app_info();
+    outBar.classList.add('visible');
+    outInput.readOnly = true;
+    pickOutBtn.style.display = 'inline-flex';
+    if (info.capabilities && info.capabilities.tier === 'core') {
+      coreNotice.textContent = info.capabilities.tier_label;
+      coreNotice.classList.add('visible');
+    }
+    return;
+  }
+
+  const isLocalHost = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
+  if (isLocalHost) {
+    try {
+      const res = await fetch('/api/info', { cache: 'no-store' });
+      if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
+        const info = await res.json();
+        if (info && info.capabilities) {
+          state.runtime = 'localhost';
+          state.defaultOutputDir = info.default_output_dir || '';
+          outBar.classList.add('visible');
+          outInput.value = state.defaultOutputDir;
+          if (info.capabilities.tier === 'core') {
+            coreNotice.textContent = info.capabilities.tier_label;
+            coreNotice.classList.add('visible');
+          }
+          return;
+        }
+      }
+    } catch { /* fall through */ }
+  }
+
+  state.runtime = 'browser';
+}
+
 // FAQ Accordion
 document.querySelectorAll('.faq-q').forEach(btn => {
   btn.addEventListener('click', () => {
-    const item = btn.closest('.faq-item');
-    const isOpen = item.classList.toggle('open');
-    const icon = btn.querySelector('.faq-icon');
-    if (icon) icon.textContent = isOpen ? '−' : '+';
+    btn.closest('.faq-item').classList.toggle('open');
   });
 });
 
-// Legal & Policy Modal
-const MODAL_CONTENT = {
-  privacy: {
-    title: 'Chính sách bảo mật',
-    html: `
-      <p>RemoveLayer được thiết kế theo nguyên tắc xử lý hoàn toàn cục bộ trên thiết bị của bạn.</p>
-      <h3>1. Không tải ảnh lên máy chủ</h3>
-      <p>Khi sử dụng phiên bản web tĩnh, mọi thao tác đọc metadata, điều chỉnh tín hiệu pixel và đo kiểm chất lượng diễn ra trong bộ nhớ trình duyệt. Không có tệp ảnh hay dữ liệu EXIF/GPS nào được gửi qua mạng.</p>
-      <h3>2. Không lưu trữ &amp; không theo dõi</h3>
-      <p>Công cụ không tạo tài khoản, không đặt cookie theo dõi quảng cáo và không thu thập dữ liệu sử dụng cá nhân. Khi bạn đóng trang hoặc xóa danh sách, dữ liệu tạm trong trình duyệt sẽ được giải phóng.</p>
-      <h3>3. Bảo toàn file gốc</h3>
-      <p>RemoveLayer không bao giờ ghi đè, xóa hay di chuyển ảnh gốc của bạn. File đã xử lý được tạo thành bản sao mới giữ nguyên tên file.</p>
-    `,
-  },
-  terms: {
-    title: 'Điều khoản sử dụng',
-    html: `
-      <p>Bằng việc truy cập và sử dụng RemoveLayer, bạn đồng ý tuân thủ các điều khoản sau:</p>
-      <h3>1. Mục đích sử dụng hợp pháp</h3>
-      <p>Bạn chịu trách nhiệm hoàn toàn về quyền sở hữu hợp pháp đối với các hình ảnh bạn xử lý và tuân thủ pháp luật hiện hành cũng như quy định bản quyền nơi bạn cư trú.</p>
-      <h3>2. Không bảo đảm tuyệt đối ngoài phạm vi đo đạc</h3>
-      <p>Công cụ được cung cấp theo nguyên trạng ("as-is"). RemoveLayer chỉ xác nhận những chỉ số kỹ thuật đo được thực tế (metadata trên file đích đã được làm sạch và các chỉ số chất lượng ảnh đạt ngưỡng đã chọn).</p>
-      <h3>3. Trách nhiệm sao lưu</h3>
-      <p>Mặc dù công cụ không ghi đè file gốc, người dùng vẫn nên giữ bản lưu trữ riêng cho các tài liệu hình ảnh quan trọng.</p>
-    `,
-  },
-  disclaimer: {
-    title: 'Phạm vi đo đạc & giới hạn kỹ thuật',
-    html: `
-      <p>${esc(HONESTY_STATEMENT)}</p>
-      <h3>Tác giả &amp; Phát triển</h3>
-      <p>Phát triển bởi <strong>VanKhoa</strong>. Mã nguồn hoạt động hoàn toàn cục bộ trên máy tính (Python) và trình duyệt web.</p>
-    `,
-  },
-};
-
-const modalEl = document.getElementById('legalModal');
-function openModal(key) {
-  const data = MODAL_CONTENT[key] || MODAL_CONTENT.terms;
-  document.getElementById('modalTitle').textContent = data.title;
-  document.getElementById('modalBody').innerHTML = data.html;
-  modalEl.classList.add('open');
+// Legal Modals
+const legalModal = document.getElementById('legalModal');
+function openLegalModal(key) {
+  state.activeModalKey = key;
+  const map = {
+    privacy: ['modalPrivacyTitle', 'modalPrivacyHtml'],
+    terms: ['modalTermsTitle', 'modalTermsHtml'],
+    scope: ['modalScopeTitle', 'modalScopeHtml'],
+  };
+  const [titleK, htmlK] = map[key] || map.terms;
+  document.getElementById('modalTitle').textContent = t(titleK);
+  document.getElementById('modalBody').innerHTML = t(htmlK);
+  legalModal.classList.add('open');
 }
-function closeModal() { modalEl.classList.remove('open'); }
+function closeLegalModal() { legalModal.classList.remove('open'); }
 
 document.querySelectorAll('[data-modal]').forEach(btn => {
-  btn.addEventListener('click', () => openModal(btn.dataset.modal));
+  btn.addEventListener('click', () => openLegalModal(btn.dataset.modal));
 });
-document.getElementById('closeModalBtn').addEventListener('click', closeModal);
-document.getElementById('acceptModalBtn').addEventListener('click', closeModal);
-modalEl.addEventListener('click', (e) => { if (e.target === modalEl) closeModal(); });
+document.getElementById('closeModalBtn').addEventListener('click', closeLegalModal);
+document.getElementById('agreeModalBtn').addEventListener('click', closeLegalModal);
+legalModal.addEventListener('click', (e) => { if (e.target === legalModal) closeLegalModal(); });
 
-// File & Folder Input Handling
+// Compare Modal
+const compareModal = document.getElementById('compareModal');
+function closeCompareModal() { compareModal.classList.remove('open'); }
+document.getElementById('closeCompareBtn').addEventListener('click', closeCompareModal);
+compareModal.addEventListener('click', (e) => { if (e.target === compareModal) closeCompareModal(); });
+
+function openCompareModal(item) {
+  if (!item.beforeUrl || !item.afterUrl) return;
+  state.comparePct = 50;
+  document.getElementById('compareTitle').textContent = `${t('compareTitle')} — ${item.report ? item.report.filename : item.path}`;
+  document.getElementById('compareBody').innerHTML = `
+    <div id="compareStage" class="compare-stage">
+      <img src="${item.beforeUrl}" alt="${esc(t('compareLeft'))}" draggable="false" />
+      <div id="compareAfterLayer" class="compare-after-layer" style="clip-path: inset(0 0 0 50%);">
+        <img src="${item.afterUrl}" alt="${esc(t('compareRight'))}" draggable="false" />
+      </div>
+      <div id="compareLine" class="compare-line" style="left: 50%;">
+        <div class="compare-knob">↔</div>
+      </div>
+    </div>
+    <div class="compare-caption-row">
+      <span>${esc(t('compareLeft'))}</span>
+      <span>${esc(t('compareRight'))}</span>
+    </div>
+  `;
+  compareModal.classList.add('open');
+
+  const stage = document.getElementById('compareStage');
+  const layer = document.getElementById('compareAfterLayer');
+  const line = document.getElementById('compareLine');
+  let dragging = false;
+
+  const move = (clientX) => {
+    const rect = stage.getBoundingClientRect();
+    const pct = Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100));
+    layer.style.clipPath = `inset(0 0 0 ${pct}%)`;
+    line.style.left = `${pct}%`;
+  };
+  stage.addEventListener('pointerdown', (e) => { dragging = true; stage.setPointerCapture(e.pointerId); move(e.clientX); });
+  stage.addEventListener('pointermove', (e) => { if (dragging) move(e.clientX); });
+  stage.addEventListener('pointerup', () => { dragging = false; });
+}
+
+// File & Folder Ingestion
 async function collectEntryFiles(entry, prefix = '') {
   if (entry.isFile) {
     return new Promise(resolve => {
@@ -186,10 +228,10 @@ async function collectEntryFiles(entry, prefix = '') {
       if (!batch || !batch.length) break;
       all.push(...batch);
     }
-    const res = [];
+    const out = [];
     const next = prefix ? `${prefix}/${entry.name}` : entry.name;
-    for (const child of all) res.push(...(await collectEntryFiles(child, next)));
-    return res;
+    for (const child of all) out.push(...(await collectEntryFiles(child, next)));
+    return out;
   }
   return [];
 }
@@ -225,6 +267,8 @@ async function ingestBrowserFiles(fileEntries) {
           inspection: data.inspection,
           report: null,
           error: data.error || null,
+          working: false,
+          expandedMode: null,
         });
       } catch (err) {
         added.push({
@@ -237,6 +281,8 @@ async function ingestBrowserFiles(fileEntries) {
           inspection: null,
           report: null,
           error: String(err),
+          working: false,
+          expandedMode: null,
         });
       }
     } else {
@@ -252,6 +298,8 @@ async function ingestBrowserFiles(fileEntries) {
           inspection,
           report: null,
           error: null,
+          working: false,
+          expandedMode: null,
         });
       } catch (err) {
         added.push({
@@ -264,11 +312,12 @@ async function ingestBrowserFiles(fileEntries) {
           inspection: null,
           report: null,
           error: String(err),
+          working: false,
+          expandedMode: null,
         });
       }
     }
   }
-
   mergeItems(added);
 }
 
@@ -280,16 +329,15 @@ function mergeItems(newItems) {
       existing.add(it.id);
     }
   }
-  if (state.selectedIndex === -1 && state.items.length > 0) state.selectedIndex = 0;
-  renderAll();
+  renderWorkspace();
   if (state.items.length > 0) {
-    document.getElementById('workspaceSection').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    document.getElementById('workspaceWrap').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 }
 
 window.onNativeFilesDropped = function (items) {
   if (state.running) return;
-  const mapped = items.map(it => ({
+  mergeItems(items.map(it => ({
     id: it.path,
     path: it.path,
     file: null,
@@ -299,36 +347,33 @@ window.onNativeFilesDropped = function (items) {
     inspection: it.inspection,
     report: null,
     error: it.error || null,
-  }));
-  mergeItems(mapped);
+    working: false,
+    expandedMode: null,
+  })));
 };
 
-document.getElementById('pickFilesBtn').addEventListener('click', async (e) => {
-  e.stopPropagation();
+function openFilePicker() {
   if (state.running) return;
   if (state.runtime === 'desktop') {
-    const res = await window.pywebview.api.pick_files();
-    if (res && res.items) window.onNativeFilesDropped(res.items);
+    window.pywebview.api.pick_files().then(res => { if (res && res.items) window.onNativeFilesDropped(res.items); });
   } else {
     document.getElementById('webFileInput').click();
   }
-});
+}
 
-document.getElementById('pickFolderBtn').addEventListener('click', async (e) => {
-  e.stopPropagation();
+function openFolderPicker() {
   if (state.running) return;
   if (state.runtime === 'desktop') {
-    const res = await window.pywebview.api.pick_folder();
-    if (res && res.items) window.onNativeFilesDropped(res.items);
+    window.pywebview.api.pick_folder().then(res => { if (res && res.items) window.onNativeFilesDropped(res.items); });
   } else {
     document.getElementById('webFolderInput').click();
   }
-});
+}
 
-document.getElementById('dropzone').addEventListener('click', () => {
-  if (state.running) return;
-  document.getElementById('pickFilesBtn').click();
-});
+document.getElementById('pickFilesBtn').addEventListener('click', (e) => { e.stopPropagation(); openFilePicker(); });
+document.getElementById('pickFolderBtn').addEventListener('click', (e) => { e.stopPropagation(); openFolderPicker(); });
+document.getElementById('addMoreBtn').addEventListener('click', openFilePicker);
+document.getElementById('dropzone').addEventListener('click', openFilePicker);
 
 document.getElementById('webFileInput').addEventListener('change', async (e) => {
   const entries = Array.from(e.target.files || []).map(f => ({ file: f, relPath: f.name }));
@@ -344,15 +389,9 @@ document.getElementById('webFolderInput').addEventListener('change', async (e) =
 
 const dropzone = document.getElementById('dropzone');
 ['dragenter', 'dragover'].forEach(evt => {
-  document.addEventListener(evt, e => {
-    e.preventDefault();
-    dropzone.classList.add('dragover');
-  });
+  document.addEventListener(evt, e => { e.preventDefault(); dropzone.classList.add('dragover'); });
 });
-document.addEventListener('dragleave', e => {
-  e.preventDefault();
-  dropzone.classList.remove('dragover');
-});
+document.addEventListener('dragleave', e => { e.preventDefault(); dropzone.classList.remove('dragover'); });
 document.addEventListener('drop', async e => {
   e.preventDefault();
   dropzone.classList.remove('dragover');
@@ -388,9 +427,8 @@ document.getElementById('pickOutBtn').addEventListener('click', async () => {
 document.getElementById('openOutBtn').addEventListener('click', async () => {
   const target = state.lastBatchDir || document.getElementById('outputPath').value.trim() || state.outputDir || state.defaultOutputDir;
   if (!target) return;
-  if (state.runtime === 'desktop') {
-    await window.pywebview.api.open_directory(target);
-  } else if (state.runtime === 'localhost') {
+  if (state.runtime === 'desktop') await window.pywebview.api.open_directory(target);
+  else if (state.runtime === 'localhost') {
     await fetch('/api/open-output', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -406,21 +444,8 @@ document.getElementById('clearBtn').addEventListener('click', () => {
     if (it.afterUrl && it.afterUrl.startsWith('blob:')) URL.revokeObjectURL(it.afterUrl);
   }
   state.items = [];
-  state.selectedIndex = -1;
-  renderAll();
+  renderWorkspace();
 });
-
-// Tabs
-function setTab(tab) {
-  state.activeTab = tab;
-  document.getElementById('tabBefore').classList.toggle('active', tab === 'before');
-  document.getElementById('tabAfter').classList.toggle('active', tab === 'after');
-  document.getElementById('tabCompare').classList.toggle('active', tab === 'compare');
-  renderDetail();
-}
-document.getElementById('tabBefore').addEventListener('click', () => setTab('before'));
-document.getElementById('tabAfter').addEventListener('click', () => setTab('after'));
-document.getElementById('tabCompare').addEventListener('click', () => setTab('compare'));
 
 function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
@@ -433,22 +458,23 @@ function downloadBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function downloadItemOutput(it) {
+  if (!it.report) return;
+  if (it.outputBlob) {
+    downloadBlob(it.outputBlob, it.report.filename);
+  } else if (state.runtime === 'localhost' && it.report.output_path) {
+    const a = document.createElement('a');
+    a.href = `/api/file?download=1&path=${encodeURIComponent(it.report.output_path)}`;
+    a.download = it.report.filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+}
+
 document.getElementById('downloadAllBtn').addEventListener('click', () => {
-  const doneItems = state.items.filter(it => it.report);
-  doneItems.forEach((it, idx) => {
-    setTimeout(() => {
-      if (it.outputBlob) {
-        downloadBlob(it.outputBlob, it.report.filename);
-      } else if (state.runtime === 'localhost' && it.report.output_path) {
-        const a = document.createElement('a');
-        a.href = `/api/file?download=1&path=${encodeURIComponent(it.report.output_path)}`;
-        a.download = it.report.filename;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-      }
-    }, idx * 180);
-  });
+  const done = state.items.filter(it => it.report);
+  done.forEach((it, idx) => setTimeout(() => downloadItemOutput(it), idx * 180));
 });
 
 document.getElementById('exportCsvBtn').addEventListener('click', () => {
@@ -458,314 +484,251 @@ document.getElementById('exportCsvBtn').addEventListener('click', () => {
   const lines = [cols.join(',')];
   for (const r of done) {
     const m = r.quality_gate.metrics;
-    const row = [
+    lines.push([
       `"${String(r.filename).replace(/"/g, '""')}"`,
-      r.status,
-      r.preset_key,
+      r.status, r.preset_key,
       r.metadata_summary.found_removable_count,
       r.metadata_summary.remaining_removable_count,
-      m.ssim,
-      m.psnr_db,
-      m.delta_e_mean,
-      m.delta_e_max,
-      m.flat_delta_e_mean,
-      m.flat_delta_e_p99,
-      m.flat_banding_index,
-      m.seam_ratio,
-      r.invariants.icc_preserved,
-      r.invariants.dpi_preserved,
-    ];
-    lines.push(row.join(','));
+      m.ssim, m.psnr_db, m.delta_e_mean, m.delta_e_max,
+      m.flat_delta_e_mean, m.flat_delta_e_p99, m.flat_banding_index, m.seam_ratio,
+      r.invariants.icc_preserved, r.invariants.dpi_preserved,
+    ].join(','));
   }
   downloadBlob(new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' }), 'removelayer_report.csv');
 });
 
-// Rendering
-function renderAll() {
-  const sec = document.getElementById('workspaceSection');
-  sec.classList.toggle('visible', state.items.length > 0);
-  document.getElementById('queueTitle').textContent = `Danh sách ảnh (${state.items.length})`;
-  document.getElementById('runBtn').disabled = state.running || state.items.length === 0;
-  const hasDone = state.items.some(it => it.report);
-  document.getElementById('exportCsvBtn').disabled = !hasDone;
-  document.getElementById('downloadAllBtn').disabled = !hasDone || state.runtime === 'desktop';
-  renderQueue();
-  renderDetail();
-}
+// Clean Beginner-First Workspace Renderer
+function renderDrawerHtml(it) {
+  if (!it.expandedMode) return '';
 
-function renderQueue() {
-  const listEl = document.getElementById('queueList');
-  listEl.innerHTML = state.items.map((it, idx) => {
+  if (it.expandedMode === 'meta' && it.inspection) {
     const ins = it.inspection;
-    const name = ins ? ins.filename : (it.path.split(/[\\/]/).pop() || 'image');
-    const sub = ins
-      ? `${ins.width}×${ins.height} · ${ins.removable_count} mục metadata`
-      : (it.error || 'Lỗi đọc file');
-    let badgeText = 'Chờ xử lý';
-    let badgeCls = '';
-    if (it.error) { badgeText = 'Lỗi'; badgeCls = 'fail'; }
-    else if (it.report) {
-      badgeText = it.report.passed ? 'Đạt' : 'Không đạt';
-      badgeCls = it.report.passed ? 'pass' : 'fail';
-    }
-    return `
-      <div class="queue-item ${idx === state.selectedIndex ? 'selected' : ''}" data-idx="${idx}">
-        <div class="queue-info">
-          <div class="queue-name" title="${esc(name)}">${esc(name)}</div>
-          <div class="queue-sub">${esc(sub)}</div>
-        </div>
-        <span class="status-badge ${badgeCls}">${badgeText}</span>
-      </div>`;
-  }).join('');
-
-  listEl.querySelectorAll('.queue-item').forEach(el => {
-    el.addEventListener('click', () => {
-      state.selectedIndex = Number(el.dataset.idx);
-      renderQueue();
-      renderDetail();
-    });
-  });
-}
-
-function renderDetail() {
-  const body = document.getElementById('detailBody');
-  const titleEl = document.getElementById('detailTitle');
-  if (state.selectedIndex < 0 || state.selectedIndex >= state.items.length) {
-    titleEl.textContent = 'Chi tiết ảnh';
-    body.innerHTML = '<div class="honest-note">Chọn một ảnh trong danh sách để xem thông tin chi tiết.</div>';
-    return;
-  }
-
-  const it = state.items[state.selectedIndex];
-  const ins = it.inspection;
-  titleEl.textContent = ins ? ins.filename : it.path;
-
-  if (it.error) {
-    body.innerHTML = `<div class="honest-note">Không thể đọc file: ${esc(it.error)}</div>`;
-    return;
-  }
-
-  if (state.activeTab === 'before') {
-    const dpiStr = ins.dpi ? `${ins.dpi[0]} × ${ins.dpi[1]}` : 'Không khai báo';
-    const iccStr = ins.has_icc ? `${ins.icc_name || 'ICC'} (${fmtBytes(ins.icc_size_bytes)})` : 'Không có';
     const rows = ins.items.length
       ? ins.items.map(row => `
           <tr>
             <td>${esc(row.category)}</td>
-            <td>${esc(row.source)}</td>
             <td class="mono">${esc(row.key)}</td>
             <td class="mono">${esc(row.value)}</td>
-            <td class="${row.action === 'preserve' ? 'act-preserve' : 'act-remove'}">${row.action === 'preserve' ? 'Giữ nguyên' : 'Sẽ xóa'}</td>
+            <td class="${row.action === 'preserve' ? 'act-kp' : 'act-rm'}">${row.action === 'preserve' ? esc(t('actPreserve')) : esc(t('actRemove'))}</td>
           </tr>`).join('')
-      : '<tr><td colspan="5" style="color:var(--text-muted)">Không tìm thấy trường metadata hay provenance nào trong file này.</td></tr>';
-
-    body.innerHTML = `
-      <div class="metrics-grid">
-        <div class="metric-box"><div class="metric-k">Kích thước</div><div class="metric-v">${ins.width} × ${ins.height}</div></div>
-        <div class="metric-box"><div class="metric-k">Hệ màu / Alpha</div><div class="metric-v">${esc(ins.color_mode)} · ${ins.has_alpha ? 'Có Alpha' : 'Không'}</div></div>
-        <div class="metric-box"><div class="metric-k">Hướng ảnh</div><div class="metric-v">${ins.orientation}${ins.orientation !== 1 ? ' (sẽ chuẩn hóa)' : ' (chuẩn)'}</div></div>
-        <div class="metric-box"><div class="metric-k">ICC / DPI</div><div class="metric-v">${esc(iccStr)} · ${esc(dpiStr)}</div></div>
-      </div>
-      <div class="table-wrap">
-        <div class="table-head">
-          <span>Thông tin provenance &amp; metadata tìm thấy</span>
-          <span>${ins.removable_count} trường sẽ loại bỏ</span>
+      : `<tr><td colspan="4" style="color:var(--ink-muted)">${esc(t('metaEmpty'))}</td></tr>`;
+    return `
+      <div class="item-drawer">
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th>${esc(t('metaColGroup'))}</th><th>${esc(t('metaColKey'))}</th><th>${esc(t('metaColVal'))}</th><th>${esc(t('metaColAct'))}</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
         </div>
-        <table>
-          <thead><tr><th>Nhóm</th><th>Nguồn</th><th>Trường</th><th>Giá trị</th><th>Xử lý</th></tr></thead>
-          <tbody>${rows}</tbody>
-        </table>
-      </div>
-    `;
-    return;
+      </div>`;
   }
 
-  const rep = it.report;
-  if (!rep) {
-    body.innerHTML = '<div class="honest-note">Ảnh này chưa được xử lý. Nhấn nút <strong>Xử lý tất cả</strong> ở thanh trên để bắt đầu.</div>';
-    return;
+  if (it.expandedMode === 'tech' && it.report) {
+    const r = it.report;
+    const m = r.quality_gate.metrics;
+    const ms = r.metadata_summary;
+    const inv = r.invariants;
+    const failRows = r.quality_gate.failed_checks.length
+      ? `<div class="table-scroll" style="margin-bottom:10px;">
+           <table>
+             <thead><tr><th>${esc(t('techFailedTitle'))}</th><th>Measured</th><th>Limit</th></tr></thead>
+             <tbody>${r.quality_gate.failed_checks.map(fc => `
+               <tr><td>${esc(fc.label)}</td><td class="mono">${esc(fc.measured)}</td><td class="mono">${esc(fc.limit)}</td></tr>
+             `).join('')}</tbody>
+           </table>
+         </div>`
+      : '';
+    return `
+      <div class="item-drawer">
+        <div class="tech-grid">
+          <div class="tech-cell"><div class="tech-k">${esc(t('techSummaryMeta'))}</div><div class="tech-v">${ms.found_removable_count} → ${ms.remaining_removable_count}</div></div>
+          <div class="tech-cell"><div class="tech-k">${esc(t('techSummarySsim'))}</div><div class="tech-v">${m.ssim} · ${m.psnr_db} dB</div></div>
+          <div class="tech-cell"><div class="tech-k">${esc(t('techSummaryColor'))}</div><div class="tech-v">${m.delta_e_mean} / P99 ${m.delta_e_p99} / Max ${m.delta_e_max}</div></div>
+          <div class="tech-cell"><div class="tech-k">${esc(t('techSummaryFlat'))}</div><div class="tech-v">ΔE ${m.flat_delta_e_mean} · Banding ${m.flat_banding_index}</div></div>
+          <div class="tech-cell"><div class="tech-k">${esc(t('techSummaryKeep'))}</div><div class="tech-v">${inv.icc_preserved ? t('techYes') : t('techNo')} · ${inv.dimensions_actual[0]}×${inv.dimensions_actual[1]}</div></div>
+          <div class="tech-cell"><div class="tech-k">Border / Seam</div><div class="tech-v">ΔL ${m.border_luma_shift} · Seam ${m.seam_ratio}</div></div>
+        </div>
+        ${failRows}
+        <div class="drawer-foot">
+          <p class="honest-micro">${esc(t('honestShort'))}</p>
+          <button class="btn btn-secondary btn-sm js-dl-json" type="button">${esc(t('btnDownloadJson'))}</button>
+        </div>
+      </div>`;
   }
+  return '';
+}
 
-  if (state.activeTab === 'compare') {
-    if (!it.beforeUrl || !it.afterUrl) {
-      body.innerHTML = '<div class="honest-note">Chế độ so sánh trực quan khả dụng cho ảnh xử lý qua trình duyệt hoặc localhost.</div>';
-      return;
+function renderWorkspace() {
+  const wrap = document.getElementById('workspaceWrap');
+  const hasItems = state.items.length > 0;
+  wrap.classList.toggle('visible', hasItems);
+  if (!hasItems) return;
+
+  const hasDone = state.items.some(it => it.report);
+  document.getElementById('wsCount').textContent = t('selectedCount', state.items.length);
+  const runBtn = document.getElementById('runBtn');
+  runBtn.disabled = state.running;
+  runBtn.textContent = state.running ? t('btnProcessing') : t('btnProcess');
+  document.getElementById('downloadAllBtn').style.display = (hasDone && state.runtime !== 'desktop') ? 'inline-flex' : 'none';
+  document.getElementById('exportCsvBtn').style.display = hasDone ? 'inline-flex' : 'none';
+
+  const listEl = document.getElementById('itemList');
+  listEl.innerHTML = state.items.map((it, idx) => {
+    const ins = it.inspection;
+    const rep = it.report;
+    const name = rep ? rep.filename : (ins ? ins.filename : (it.path.split(/[\\/]/).pop() || 'image'));
+    const dims = ins ? `${ins.width}×${ins.height}` : '';
+
+    let badgeCls = '';
+    let badgeTxt = t('statusPending');
+    let lineTxt = ins ? t('hiddenTagsFound', ins.removable_count) : (it.error || t('statusError'));
+
+    if (it.working) {
+      badgeTxt = t('statusWorking');
+    } else if (it.error) {
+      badgeCls = 'fail';
+      badgeTxt = t('statusError');
+      lineTxt = it.error;
+    } else if (rep) {
+      if (rep.passed) {
+        badgeCls = 'pass';
+        badgeTxt = t('statusDone');
+        lineTxt = t('cleanedSummary', rep.metadata_summary.found_removable_count);
+      } else {
+        badgeCls = 'fail';
+        badgeTxt = t('statusKept');
+        lineTxt = rep.browser_444_hint ? t('kept444Hint') : t('keptSummary');
+      }
     }
-    body.innerHTML = `
-      <div id="compareBox" class="compare-box">
-        <img src="${it.beforeUrl}" alt="Ảnh gốc" draggable="false" />
-        <div id="compareAfterWrap" class="compare-after-wrap" style="clip-path: inset(0 0 0 ${state.comparePct}%);">
-          <img src="${it.afterUrl}" alt="Ảnh sau xử lý" draggable="false" />
+
+    const thumbHtml = (it.afterUrl || it.beforeUrl)
+      ? `<img class="item-thumb" src="${it.afterUrl || it.beforeUrl}" alt="" />`
+      : `<div class="item-thumb" aria-hidden="true"></div>`;
+
+    let primaryActions = '';
+    if (rep) {
+      const canDl = Boolean(it.outputBlob) || (state.runtime === 'localhost' && rep.output_path);
+      if (rep.browser_444_hint && state.runtime === 'browser') {
+        primaryActions += `<button class="btn btn-primary btn-sm js-retry-png" data-idx="${idx}" type="button">${esc(t('btnRetryPng'))}</button>`;
+      } else if (canDl) {
+        primaryActions += `<button class="btn btn-primary btn-sm js-dl-one" data-idx="${idx}" type="button">${esc(t('btnDownload'))}</button>`;
+      }
+      if (it.beforeUrl && it.afterUrl) {
+        primaryActions += `<button class="btn btn-secondary btn-sm js-compare" data-idx="${idx}" type="button">${esc(t('btnCompare'))}</button>`;
+      }
+    }
+
+    const metaToggleLabel = it.expandedMode === 'meta' ? t('btnHideDetails') : t('btnViewMeta');
+    const techToggleLabel = it.expandedMode === 'tech' ? t('btnHideDetails') : t('btnTechDetails');
+    const subLinks = [];
+    if (ins) subLinks.push(`<button class="text-toggle js-toggle-meta" data-idx="${idx}" type="button">${esc(metaToggleLabel)}</button>`);
+    if (rep) subLinks.push(`<button class="text-toggle js-toggle-tech" data-idx="${idx}" type="button">${esc(techToggleLabel)}</button>`);
+
+    return `
+      <div class="item-card" data-idx="${idx}">
+        <div class="item-main">
+          ${thumbHtml}
+          <div class="item-info">
+            <div class="item-head-row">
+              <span class="item-name" title="${esc(name)}">${esc(name)}</span>
+              ${dims ? `<span style="font-size:12px;color:var(--ink-muted)">${dims}</span>` : ''}
+              <span class="pill-status ${badgeCls}">${esc(badgeTxt)}</span>
+            </div>
+            <div class="item-meta-line">${esc(lineTxt)}</div>
+          </div>
+          <div class="item-actions">${primaryActions}</div>
         </div>
-        <div id="compareDivider" class="compare-divider" style="left: ${state.comparePct}%;">
-          <div class="compare-handle">↔</div>
-        </div>
-      </div>
-      <div class="compare-labels">
-        <span>Trái: Ảnh gốc</span>
-        <span>Phải: Ảnh sau xử lý (SSIM ${rep.quality_gate.metrics.ssim} · ΔE TB ${rep.quality_gate.metrics.delta_e_mean})</span>
-      </div>
-    `;
-    wireCompareSlider();
-    return;
-  }
+        ${subLinks.length ? `<div class="item-sub-actions">${subLinks.join('')}</div>` : ''}
+        ${renderDrawerHtml(it)}
+      </div>`;
+  }).join('');
 
-  // Report tab
-  const m = rep.quality_gate.metrics;
-  const inv = rep.invariants;
-  const ms = rep.metadata_summary;
-  const dlHtml = it.outputBlob
-    ? `<button id="dlSingleBtn" class="btn btn-primary btn-sm" type="button">Tải ảnh đã xử lý</button>
-       <button id="dlJsonBtn" class="btn btn-secondary btn-sm" type="button">Tải báo cáo JSON</button>`
-    : (state.runtime === 'localhost' && rep.output_path
-      ? `<a class="btn btn-primary btn-sm" href="/api/file?download=1&path=${encodeURIComponent(rep.output_path)}">Tải ảnh đã xử lý</a>
-         <button id="dlJsonBtn" class="btn btn-secondary btn-sm" type="button">Tải báo cáo JSON</button>`
-      : `<button id="dlJsonBtn" class="btn btn-secondary btn-sm" type="button">Tải báo cáo JSON</button>`);
-
-  const failTable = rep.quality_gate.failed_checks.length
-    ? `<div class="table-wrap">
-         <div class="table-head"><span>Tiêu chí không đạt ngưỡng</span></div>
-         <table>
-           <thead><tr><th>Chỉ số</th><th>Đo được</th><th>Ngưỡng</th></tr></thead>
-           <tbody>${rep.quality_gate.failed_checks.map(fc => `
-             <tr><td>${esc(fc.label)}</td><td class="mono">${esc(fc.measured)}</td><td class="mono">${esc(fc.limit)}</td></tr>
-           `).join('')}</tbody>
-         </table>
-       </div>`
-    : '';
-
-  body.innerHTML = `
-    <div class="status-banner ${rep.passed ? 'pass' : 'fail'}">
-      <div>
-        <strong>${rep.passed ? 'Đạt ngưỡng kiểm định chất lượng' : 'Không đạt ngưỡng — đã trả về ảnh gốc'}</strong>
-        <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">
-          ${esc(rep.preset_name)} · ${rep.elapsed_ms} ms · Nội dung: ${esc(rep.content_profile.content_class)} · Cường độ: ${rep.selected_params ? rep.selected_params.strength_scale : 0}×
-        </div>
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">${dlHtml}</div>
-    </div>
-
-    <div class="metrics-grid">
-      <div class="metric-box"><div class="metric-k">Metadata (trước → sau)</div><div class="metric-v">${ms.found_removable_count} → ${ms.remaining_removable_count}</div></div>
-      <div class="metric-box"><div class="metric-k">SSIM / PSNR</div><div class="metric-v">${m.ssim} · ${m.psnr_db} dB</div></div>
-      <div class="metric-box"><div class="metric-k">ICC / DPI</div><div class="metric-v">${inv.icc_preserved ? 'Giữ nguyên' : 'Lỗi'} / ${inv.dpi_preserved ? 'Giữ nguyên' : 'Lỗi'}</div></div>
-      <div class="metric-box"><div class="metric-k">Kích thước / Alpha</div><div class="metric-v">${inv.dimensions_actual[0]}×${inv.dimensions_actual[1]} · ${inv.alpha_preserved ? 'OK' : 'Lỗi'}</div></div>
-    </div>
-
-    ${failTable}
-
-    <div class="table-wrap">
-      <div class="table-head">
-        <span>Số liệu chất lượng đo trên file xuất cuối</span>
-        <span>${rep.attempts_count} vòng tự hiệu chỉnh</span>
-      </div>
-      <table>
-        <thead><tr><th>Hạng mục</th><th>Giá trị đo được</th><th>Chi tiết</th></tr></thead>
-        <tbody>
-          <tr><td>Cấu trúc ảnh (Q1)</td><td class="mono">SSIM = ${m.ssim} · PSNR = ${m.psnr_db} dB</td><td>Biến đổi pixel RMS = ${m.signal_rms_diff}</td></tr>
-          <tr><td>Sai lệch màu toàn ảnh (Q2)</td><td class="mono">ΔE2000 TB = ${m.delta_e_mean} · P99 = ${m.delta_e_p99} · Max = ${m.delta_e_max}</td><td>CIEDE2000 trên ảnh đích</td></tr>
-          <tr><td>Vùng phẳng / nền trơn (Q3)</td><td class="mono">ΔE2000 TB = ${m.flat_delta_e_mean} · P99 = ${m.flat_delta_e_p99} · Max = ${m.flat_delta_e_max}</td><td>Tỷ lệ vùng phẳng ${(m.flat_pixel_ratio * 100).toFixed(1)}%</td></tr>
-          <tr><td>Banding &amp; hạt vùng trơn (Q4)</td><td class="mono">Banding = ${m.flat_banding_index} · Nhiễu phẳng = ${m.flat_noise_delta}</td><td>Kiểm soát riêng trên vùng phẳng</td></tr>
-          <tr><td>Viền mép &amp; đường nối (Q4)</td><td class="mono">Lệch sáng viền = ${m.border_luma_shift} · ΔE viền = ${m.border_delta_e_p99} · Đường nối = ${m.seam_ratio}</td><td>Viền 4px và lưới 8px</td></tr>
-          <tr><td>Chi tiết vùng texture (Q4)</td><td class="mono">Giữ chi tiết = ${m.texture_detail_retention}</td><td>${m.has_texture_region ? 'Đo trên vùng texture dày' : 'Ảnh ít texture dày'}</td></tr>
-        </tbody>
-      </table>
-    </div>
-
-    <div class="honest-note">${esc(rep.honesty_statement)}</div>
-  `;
-
-  const dlSingle = document.getElementById('dlSingleBtn');
-  if (dlSingle && it.outputBlob) {
-    dlSingle.addEventListener('click', () => downloadBlob(it.outputBlob, rep.filename));
-  }
-  const dlJson = document.getElementById('dlJsonBtn');
-  if (dlJson) {
-    dlJson.addEventListener('click', () => {
-      const stem = rep.filename.replace(/\.[^.]+$/, '');
-      downloadBlob(new Blob([JSON.stringify(rep, null, 2)], { type: 'application/json' }), `${stem}_report.json`);
-    });
-  }
+  listEl.querySelectorAll('.js-dl-one').forEach(b => b.addEventListener('click', () => downloadItemOutput(state.items[Number(b.dataset.idx)])));
+  listEl.querySelectorAll('.js-compare').forEach(b => b.addEventListener('click', () => openCompareModal(state.items[Number(b.dataset.idx)])));
+  listEl.querySelectorAll('.js-toggle-meta').forEach(b => b.addEventListener('click', () => {
+    const it = state.items[Number(b.dataset.idx)];
+    it.expandedMode = it.expandedMode === 'meta' ? null : 'meta';
+    renderWorkspace();
+  }));
+  listEl.querySelectorAll('.js-toggle-tech').forEach(b => b.addEventListener('click', () => {
+    const it = state.items[Number(b.dataset.idx)];
+    it.expandedMode = it.expandedMode === 'tech' ? null : 'tech';
+    renderWorkspace();
+  }));
+  listEl.querySelectorAll('.js-dl-json').forEach(b => b.addEventListener('click', () => {
+    const card = b.closest('.item-card');
+    const it = state.items[Number(card.dataset.idx)];
+    if (!it.report) return;
+    const stem = it.report.filename.replace(/\.[^.]+$/, '');
+    downloadBlob(new Blob([JSON.stringify(it.report, null, 2)], { type: 'application/json' }), `${stem}_report.json`);
+  }));
+  listEl.querySelectorAll('.js-retry-png').forEach(b => b.addEventListener('click', async () => {
+    if (state.running) return;
+    const it = state.items[Number(b.dataset.idx)];
+    if (!it.file) return;
+    state.running = true;
+    it.working = true;
+    renderWorkspace();
+    try {
+      const { outputBlob, report } = await processBrowserFile(it.file, state.preset, { forcePng: true });
+      it.outputBlob = outputBlob;
+      if (it.afterUrl && it.afterUrl.startsWith('blob:')) URL.revokeObjectURL(it.afterUrl);
+      it.afterUrl = URL.createObjectURL(outputBlob);
+      it.report = report;
+    } catch (err) {
+      it.error = String(err);
+    }
+    it.working = false;
+    state.running = false;
+    renderWorkspace();
+  }));
 }
 
-function wireCompareSlider() {
-  const box = document.getElementById('compareBox');
-  const wrap = document.getElementById('compareAfterWrap');
-  const div = document.getElementById('compareDivider');
-  if (!box || !wrap || !div) return;
-  let dragging = false;
-
-  const updatePos = (clientX) => {
-    const rect = box.getBoundingClientRect();
-    const pct = Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100));
-    state.comparePct = pct;
-    wrap.style.clipPath = `inset(0 0 0 ${pct}%)`;
-    div.style.left = `${pct}%`;
-  };
-
-  box.addEventListener('pointerdown', (e) => {
-    dragging = true;
-    box.setPointerCapture(e.pointerId);
-    updatePos(e.clientX);
-  });
-  box.addEventListener('pointermove', (e) => {
-    if (dragging) updatePos(e.clientX);
-  });
-  box.addEventListener('pointerup', () => { dragging = false; });
-}
-
-// Progress & Batch Processing
 function setProgress(visible, text = '', pct = 0) {
-  document.getElementById('progressStrip').classList.toggle('visible', visible);
+  document.getElementById('wsProgress').classList.toggle('visible', visible);
   document.getElementById('progressText').textContent = text;
   document.getElementById('progressPct').textContent = `${pct}%`;
   document.getElementById('progressFill').style.width = `${pct}%`;
 }
 
 window.onBatchProgress = function (idx, total, filename, report) {
-  const pct = Math.round((idx / Math.max(1, total)) * 100);
-  setProgress(true, `Đang xử lý (${idx}/${total}): ${filename}`, pct);
+  setProgress(true, t('progressLabel', idx, total, filename), Math.round((idx / Math.max(1, total)) * 100));
   if (report) {
     const match = state.items.find(it => it.path === report.input_path);
     if (match) {
+      match.working = false;
       match.report = report;
       if (state.runtime === 'localhost' && report.output_path) {
         match.afterUrl = `/api/file?path=${encodeURIComponent(report.output_path)}&t=${Date.now()}`;
       }
     }
-    renderQueue();
-    if (state.selectedIndex >= 0 && state.items[state.selectedIndex] === match) renderDetail();
+    renderWorkspace();
   }
 };
 
 window.onBatchDone = function (summary) {
   state.running = false;
   setProgress(false);
-  document.getElementById('runBtn').textContent = 'Xử lý tất cả';
   state.lastBatchDir = summary.output_dir || '';
-  state.lastReportHtml = summary.report_html_path || '';
   for (const rep of summary.reports || []) {
     const match = state.items.find(it => it.path === rep.input_path);
     if (match) {
+      match.working = false;
       match.report = rep;
       if (state.runtime === 'localhost' && rep.output_path) {
         match.afterUrl = `/api/file?path=${encodeURIComponent(rep.output_path)}&t=${Date.now()}`;
       }
     }
   }
-  state.activeTab = 'after';
-  document.getElementById('tabBefore').classList.remove('active');
-  document.getElementById('tabAfter').classList.add('active');
-  document.getElementById('tabCompare').classList.remove('active');
-  renderAll();
+  renderWorkspace();
 };
 
 document.getElementById('runBtn').addEventListener('click', async () => {
   if (state.running || !state.items.length) return;
   state.running = true;
-  document.getElementById('runBtn').disabled = true;
-  document.getElementById('runBtn').textContent = 'Đang xử lý...';
-  setProgress(true, 'Đang khởi tạo...', 0);
+  state.items.forEach(it => { it.working = true; });
+  renderWorkspace();
+  setProgress(true, t('btnProcessing'), 4);
 
   if (state.runtime === 'desktop') {
     await window.pywebview.api.start_batch(state.items.map(i => i.path), state.outputDir, state.preset);
@@ -786,9 +749,9 @@ document.getElementById('runBtn').addEventListener('click', async () => {
     const data = await resp.json();
     if (!data.job_id) {
       state.running = false;
+      state.items.forEach(it => { it.working = false; });
       setProgress(false);
-      document.getElementById('runBtn').textContent = 'Xử lý tất cả';
-      renderAll();
+      renderWorkspace();
       return;
     }
     const poll = async () => {
@@ -798,15 +761,12 @@ document.getElementById('runBtn').addEventListener('click', async () => {
         const lastRep = job.reports[job.reports.length - 1];
         window.onBatchProgress(job.idx, job.total, job.current_file || lastRep.filename, lastRep);
       }
-      if (job.status === 'done' && job.summary) {
-        window.onBatchDone(job.summary);
-        return;
-      }
+      if (job.status === 'done' && job.summary) { window.onBatchDone(job.summary); return; }
       if (job.status === 'error') {
         state.running = false;
+        state.items.forEach(it => { it.working = false; });
         setProgress(false);
-        document.getElementById('runBtn').textContent = 'Xử lý tất cả';
-        renderAll();
+        renderWorkspace();
         return;
       }
       setTimeout(poll, 300);
@@ -815,13 +775,13 @@ document.getElementById('runBtn').addEventListener('click', async () => {
     return;
   }
 
-  // Browser-local processing loop (100% client-side, zero upload)
+  // Browser-local processing loop
   const total = state.items.length;
   for (let i = 0; i < total; i++) {
     const it = state.items[i];
-    if (!it.file || it.error) continue;
-    setProgress(true, `Đang xử lý (${i + 1}/${total}): ${it.file.name}`, Math.round((i / total) * 100));
-    await new Promise(r => setTimeout(r, 15)); // yield UI paint
+    if (!it.file || it.error) { it.working = false; continue; }
+    setProgress(true, t('progressLabel', i + 1, total, it.file.name), Math.round((i / total) * 100));
+    await new Promise(r => setTimeout(r, 15));
     try {
       const { outputBlob, report } = await processBrowserFile(it.file, state.preset);
       it.outputBlob = outputBlob;
@@ -831,19 +791,18 @@ document.getElementById('runBtn').addEventListener('click', async () => {
     } catch (err) {
       it.error = String(err);
     }
-    setProgress(true, `Hoàn tất (${i + 1}/${total}): ${it.file.name}`, Math.round(((i + 1) / total) * 100));
-    renderQueue();
-    if (state.selectedIndex === i) renderDetail();
+    it.working = false;
+    setProgress(true, t('progressLabel', i + 1, total, it.file.name), Math.round(((i + 1) / total) * 100));
+    renderWorkspace();
   }
 
   state.running = false;
   setProgress(false);
-  document.getElementById('runBtn').textContent = 'Xử lý tất cả';
-  setTab('after');
-  renderAll();
+  renderWorkspace();
 });
 
-window.addEventListener('pywebviewready', detectRuntimeAndInit);
+window.addEventListener('pywebviewready', () => { detectRuntime(); applyLanguage(); });
 window.addEventListener('DOMContentLoaded', () => {
-  setTimeout(() => { detectRuntimeAndInit(); }, 40);
+  applyLanguage();
+  setTimeout(() => { detectRuntime(); }, 30);
 });
