@@ -1,0 +1,1228 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Image Prep</title>
+<style>
+  :root {
+    --bg: #141416;
+    --surface: #1c1c1e;
+    --surface-hover: #242428;
+    --surface-active: #2c2c30;
+    --border: rgba(255, 255, 255, 0.09);
+    --text-primary: rgba(255, 255, 255, 0.96);
+    --text-secondary: rgba(255, 255, 255, 0.62);
+    --text-hint: rgba(255, 255, 255, 0.38);
+    --accent-bg: #ffffff;
+    --accent-fg: #0b0b0d;
+    --pass-text: #a6e3b9;
+    --fail-text: #f3a6a0;
+    --radius: 10px;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text-primary);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 13.5px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  .app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+  }
+
+  .topbar {
+    height: 54px;
+    padding: 0 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--border);
+    background: #101012;
+    flex-shrink: 0;
+  }
+
+  .brand {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+  }
+
+  .brand h1 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+
+  .engine-status {
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .workspace {
+    display: grid;
+    grid-template-columns: 390px 1fr;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .sidebar {
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--border);
+    padding: 16px;
+    gap: 14px;
+    min-height: 0;
+  }
+
+  .dropzone {
+    background: var(--surface);
+    border: 1px dashed rgba(255, 255, 255, 0.16);
+    border-radius: var(--radius);
+    padding: 18px 14px;
+    text-align: center;
+    transition: background 120ms ease, border-color 120ms ease;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .dropzone.dragover {
+    background: var(--surface-active);
+    border-color: rgba(255, 255, 255, 0.55);
+  }
+
+  .dropzone-title {
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--text-primary);
+    margin-bottom: 4px;
+  }
+
+  .dropzone-sub {
+    font-size: 12px;
+    color: var(--text-hint);
+    margin-bottom: 12px;
+  }
+
+  .drop-buttons {
+    display: flex;
+    justify-content: center;
+    gap: 8px;
+  }
+
+  .settings-group {
+    background: var(--surface);
+    border-radius: var(--radius);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    flex-shrink: 0;
+  }
+
+  .field-label {
+    font-size: 12px;
+    color: var(--text-secondary);
+    margin-bottom: 6px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  .segmented {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    background: #141416;
+    border-radius: 8px;
+    padding: 3px;
+    gap: 3px;
+  }
+
+  .seg-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    height: 32px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
+  }
+
+  .seg-btn:hover {
+    color: var(--text-primary);
+  }
+
+  .seg-btn.active {
+    background: var(--surface-active);
+    color: var(--text-primary);
+  }
+
+  .preset-desc {
+    font-size: 11.5px;
+    color: var(--text-hint);
+    margin-top: 6px;
+  }
+
+  .output-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .output-path {
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 12px;
+    color: var(--text-secondary);
+    background: #141416;
+    padding: 8px 10px;
+    border-radius: 7px;
+    border: none;
+    outline: none;
+    font-family: inherit;
+  }
+
+  .download-row {
+    display: flex;
+    gap: 8px;
+    margin-top: 6px;
+  }
+
+  .link-btn {
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 500;
+    background: #2c2c2e;
+    color: var(--text-primary);
+  }
+
+  .link-btn:hover { background: #36363a; }
+
+  .queue-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12px;
+    color: var(--text-secondary);
+    padding: 0 2px;
+  }
+
+  .queue-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    background: var(--surface);
+    border-radius: var(--radius);
+  }
+
+  .queue-empty {
+    padding: 28px 16px;
+    text-align: center;
+    font-size: 12.5px;
+    color: var(--text-hint);
+  }
+
+  .queue-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    cursor: pointer;
+    transition: background 100ms ease;
+  }
+
+  .queue-item:last-child { border-bottom: none; }
+  .queue-item:hover { background: var(--surface-hover); }
+  .queue-item.selected { background: var(--surface-active); }
+
+  .queue-info {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .queue-name {
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .queue-sub {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+
+  .queue-state {
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    color: var(--text-secondary);
+  }
+
+  .queue-state.passed { color: var(--pass-text); }
+  .queue-state.failed { color: var(--fail-text); }
+
+  .actions-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .progress-wrap {
+    display: none;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .progress-wrap.visible { display: flex; }
+
+  .progress-track {
+    height: 4px;
+    background: var(--surface-active);
+    border-radius: 99px;
+    overflow: hidden;
+  }
+
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    background: #ffffff;
+    transition: width 160ms ease;
+  }
+
+  .progress-label {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    display: flex;
+    justify-content: space-between;
+  }
+
+  .btn {
+    border: none;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    height: 36px;
+    padding: 0 14px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: opacity 120ms ease, background 120ms ease;
+  }
+
+  .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  .btn-primary {
+    background: var(--accent-bg);
+    color: var(--accent-fg);
+    height: 44px;
+    font-weight: 600;
+    width: 100%;
+  }
+
+  .btn-primary:hover:not(:disabled) { opacity: 0.9; }
+
+  .btn-secondary {
+    background: #2c2c2e;
+    color: var(--text-primary);
+  }
+
+  .btn-secondary:hover:not(:disabled) { background: #36363a; }
+
+  .btn-tertiary {
+    background: transparent;
+    color: var(--text-secondary);
+    padding: 0 8px;
+    height: 28px;
+    font-size: 12px;
+  }
+
+  .btn-tertiary:hover:not(:disabled) { color: var(--text-primary); }
+
+  .detail-pane {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: 16px 20px;
+    gap: 14px;
+  }
+
+  .detail-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-shrink: 0;
+  }
+
+  .detail-title {
+    font-size: 15px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .tab-bar {
+    display: inline-flex;
+    background: var(--surface);
+    padding: 3px;
+    border-radius: 8px;
+    gap: 3px;
+    flex-shrink: 0;
+  }
+
+  .tab-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 12.5px;
+    font-weight: 500;
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
+  .tab-btn.active {
+    background: var(--surface-active);
+    color: var(--text-primary);
+  }
+
+  .detail-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding-right: 4px;
+  }
+
+  .empty-state {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-hint);
+    text-align: center;
+    gap: 6px;
+  }
+
+  .summary-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 1px;
+    background: var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+
+  .summary-cell {
+    background: var(--surface);
+    padding: 11px 12px;
+  }
+
+  .summary-k {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    margin-bottom: 3px;
+  }
+
+  .summary-v {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .section-card {
+    background: var(--surface);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+
+  .section-head {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+
+  .section-head span.sub {
+    font-weight: 400;
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+  }
+
+  th, td {
+    padding: 8px 14px;
+    text-align: left;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+
+  tr:last-child td { border-bottom: none; }
+
+  th {
+    color: var(--text-secondary);
+    font-weight: 500;
+    font-size: 12px;
+  }
+
+  td.mono {
+    font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: 12px;
+    word-break: break-word;
+  }
+
+  .tag-action {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+
+  .tag-preserve { color: var(--pass-text); }
+  .tag-remove { color: var(--fail-text); }
+
+  .notice-box {
+    background: var(--surface);
+    border-radius: var(--radius);
+    padding: 11px 14px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.5;
+  }
+
+  .status-banner {
+    background: var(--surface);
+    border-radius: var(--radius);
+    padding: 12px 14px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .status-banner strong.pass { color: var(--pass-text); }
+  .status-banner strong.fail { color: var(--fail-text); }
+
+  ::-webkit-scrollbar { width: 7px; height: 7px; }
+  ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.14); border-radius: 99px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <h1>Image Prep</h1>
+      <span id="engineStatus" class="engine-status">Đang kiểm tra môi trường...</span>
+    </div>
+    <div class="topbar-actions">
+      <button id="openOutBtn" class="btn btn-secondary" disabled>Mở thư mục xuất</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <aside class="sidebar">
+      <div id="dropzone" class="dropzone">
+        <div class="dropzone-title">Kéo thả ảnh hoặc thư mục vào đây</div>
+        <div class="dropzone-sub">JPEG, PNG, WebP, TIFF, BMP · Xử lý 100% cục bộ</div>
+        <div class="drop-buttons">
+          <button id="pickFilesBtn" class="btn btn-secondary" type="button">Chọn ảnh</button>
+          <button id="pickFolderBtn" class="btn btn-secondary" type="button">Chọn thư mục</button>
+          <input id="webFileInput" type="file" multiple accept=".jpg,.jpeg,.png,.webp,.tif,.tiff,.bmp,image/*" style="display:none" />
+          <input id="webFolderInput" type="file" webkitdirectory directory multiple style="display:none" />
+        </div>
+      </div>
+
+      <div class="settings-group">
+        <div>
+          <div class="field-label">
+            <span>Mức ưu tiên chất lượng</span>
+          </div>
+          <div id="presetControl" class="segmented">
+            <button class="seg-btn" data-preset="high_fidelity" type="button">Giữ gốc</button>
+            <button class="seg-btn active" data-preset="balanced" type="button">Cân bằng</button>
+            <button class="seg-btn" data-preset="strong" type="button">Mạnh hơn</button>
+          </div>
+          <div id="presetDesc" class="preset-desc">Cân bằng giữa chất lượng thị giác cao và cường độ làm nhiễu tín hiệu pixel.</div>
+        </div>
+
+        <div>
+          <div class="field-label">
+            <span>Thư mục xuất kết quả</span>
+            <button id="resetOutBtn" class="btn btn-tertiary" type="button">Mặc định</button>
+          </div>
+          <div class="output-row">
+            <input id="outputPath" class="output-path" type="text" value="" placeholder="Tự động (thư mục con image_prep_output)" readonly />
+            <button id="pickOutBtn" class="btn btn-secondary" type="button">Đổi</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="queue-header">
+        <span id="queueCount">Danh sách ảnh (0)</span>
+        <button id="clearBtn" class="btn btn-tertiary" type="button">Xóa danh sách</button>
+      </div>
+
+      <div id="queueList" class="queue-list">
+        <div class="queue-empty">Chưa có ảnh nào. Kéo thả ảnh hoặc chọn thư mục để xem trước metadata provenance.</div>
+      </div>
+
+      <div class="actions-bar">
+        <div id="progressWrap" class="progress-wrap">
+          <div class="progress-label">
+            <span id="progressText">Đang xử lý...</span>
+            <span id="progressPct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="progressFill" class="progress-fill"></div>
+          </div>
+        </div>
+        <button id="runBtn" class="btn btn-primary" type="button" disabled>Xử lý tất cả</button>
+      </div>
+    </aside>
+
+    <section class="detail-pane">
+      <div class="detail-header">
+        <div id="detailTitle" class="detail-title">Chi tiết ảnh</div>
+        <div class="tab-bar">
+          <button id="tabBefore" class="tab-btn active" type="button">Trước xử lý</button>
+          <button id="tabAfter" class="tab-btn" type="button">Báo cáo sau xử lý</button>
+        </div>
+      </div>
+
+      <div id="detailBody" class="detail-scroll">
+        <div class="empty-state">
+          <div>Chọn một ảnh trong danh sách để xem đầy đủ metadata, provenance và chỉ số chất lượng.</div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+const isDesktop = () => Boolean(window.pywebview && window.pywebview.api);
+const webSessionId = 's_' + Math.random().toString(36).slice(2, 10);
+
+const state = {
+  mode: 'desktop',
+  preset: 'balanced',
+  presetsMeta: {},
+  defaultOutputDir: '',
+  outputDir: '',
+  lastBatchDir: '',
+  lastReportHtml: '',
+  items: [], // { path, inspection, report, error }
+  selectedIndex: -1,
+  activeTab: 'before',
+  running: false,
+  engine: null,
+};
+
+function esc(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function fmtBytes(n) {
+  if (!n) return '0 B';
+  if (n < 1024) return `${n} B`;
+  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1048576).toFixed(2)} MB`;
+}
+
+async function initApp() {
+  let info;
+  if (isDesktop()) {
+    state.mode = 'desktop';
+    info = await window.pywebview.api.get_app_info();
+  } else {
+    state.mode = 'web';
+    const res = await fetch('/api/info');
+    info = await res.json();
+    state.defaultOutputDir = info.default_output_dir || '';
+    const outInput = document.getElementById('outputPath');
+    outInput.readOnly = false;
+    outInput.value = state.defaultOutputDir;
+    outInput.title = state.defaultOutputDir;
+    document.getElementById('pickOutBtn').style.display = 'none';
+    document.getElementById('openOutBtn').disabled = false;
+  }
+  state.engine = info.capabilities;
+  state.presetsMeta = info.presets;
+  document.getElementById('engineStatus').textContent = info.capabilities.tier_label;
+  updatePresetUI();
+}
+
+window.addEventListener('pywebviewready', initApp);
+window.addEventListener('DOMContentLoaded', () => {
+  setTimeout(() => {
+    if (!state.engine) initApp();
+  }, 60);
+});
+
+function updatePresetUI() {
+  document.querySelectorAll('#presetControl .seg-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.preset === state.preset);
+  });
+  const meta = state.presetsMeta[state.preset];
+  if (meta) {
+    document.getElementById('presetDesc').textContent = meta.description;
+  }
+}
+
+document.querySelectorAll('#presetControl .seg-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    if (state.running) return;
+    state.preset = btn.dataset.preset;
+    updatePresetUI();
+  });
+});
+
+async function uploadWebFiles(fileEntries) {
+  if (!fileEntries.length) return;
+  const inspected = [];
+  for (const { file, relPath } of fileEntries) {
+    try {
+      const resp = await fetch('/api/inspect-upload', {
+        method: 'POST',
+        headers: {
+          'X-Filename': encodeURIComponent(file.name),
+          'X-Relative-Path': encodeURIComponent(relPath || file.name),
+          'X-Session-Id': encodeURIComponent(webSessionId),
+        },
+        body: file,
+      });
+      const data = await resp.json();
+      if (data.skipped) continue;
+      if (data.path || data.error) inspected.push(data);
+    } catch (err) {
+      inspected.push({ path: file.name, inspection: null, error: String(err) });
+    }
+  }
+  if (inspected.length) mergeInspectedItems(inspected);
+}
+
+async function collectEntryFiles(entry, prefix = '') {
+  if (entry.isFile) {
+    return new Promise(resolve => {
+      entry.file(
+        file => resolve([{ file, relPath: prefix ? `${prefix}/${file.name}` : file.name }]),
+        () => resolve([])
+      );
+    });
+  }
+  if (entry.isDirectory) {
+    const reader = entry.createReader();
+    const allEntries = [];
+    const readBatch = () => new Promise(resolve => reader.readEntries(resolve, () => resolve([])));
+    while (true) {
+      const batch = await readBatch();
+      if (!batch || batch.length === 0) break;
+      allEntries.push(...batch);
+    }
+    const results = [];
+    const nextPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
+    for (const child of allEntries) {
+      const sub = await collectEntryFiles(child, nextPrefix);
+      results.push(...sub);
+    }
+    return results;
+  }
+  return [];
+}
+
+document.getElementById('pickFilesBtn').addEventListener('click', async () => {
+  if (state.running) return;
+  if (isDesktop()) {
+    const res = await window.pywebview.api.pick_files();
+    if (res && res.items) mergeInspectedItems(res.items);
+  } else {
+    document.getElementById('webFileInput').click();
+  }
+});
+
+document.getElementById('pickFolderBtn').addEventListener('click', async () => {
+  if (state.running) return;
+  if (isDesktop()) {
+    const res = await window.pywebview.api.pick_folder();
+    if (res && res.items) mergeInspectedItems(res.items);
+  } else {
+    document.getElementById('webFolderInput').click();
+  }
+});
+
+document.getElementById('webFileInput').addEventListener('change', async e => {
+  const files = Array.from(e.target.files || []).map(f => ({ file: f, relPath: f.name }));
+  e.target.value = '';
+  await uploadWebFiles(files);
+});
+
+document.getElementById('webFolderInput').addEventListener('change', async e => {
+  const files = Array.from(e.target.files || []).map(f => ({ file: f, relPath: f.webkitRelativePath || f.name }));
+  e.target.value = '';
+  await uploadWebFiles(files);
+});
+
+document.getElementById('pickOutBtn').addEventListener('click', async () => {
+  if (state.running || !isDesktop()) return;
+  const dir = await window.pywebview.api.pick_output_dir();
+  if (dir) {
+    state.outputDir = dir;
+    const el = document.getElementById('outputPath');
+    el.value = dir;
+    el.title = dir;
+  }
+});
+
+document.getElementById('resetOutBtn').addEventListener('click', () => {
+  if (state.running) return;
+  const el = document.getElementById('outputPath');
+  if (isDesktop()) {
+    state.outputDir = '';
+    el.value = '';
+    el.title = '';
+  } else {
+    state.outputDir = state.defaultOutputDir;
+    el.value = state.defaultOutputDir;
+    el.title = state.defaultOutputDir;
+  }
+});
+
+document.getElementById('openOutBtn').addEventListener('click', async () => {
+  const inputVal = document.getElementById('outputPath').value.trim();
+  const target = state.lastBatchDir || inputVal || state.outputDir || state.defaultOutputDir;
+  if (!target) return;
+  if (isDesktop()) {
+    await window.pywebview.api.open_directory(target);
+  } else {
+    await fetch('/api/open-output', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: target }),
+    });
+  }
+});
+
+document.getElementById('clearBtn').addEventListener('click', () => {
+  if (state.running) return;
+  state.items = [];
+  state.selectedIndex = -1;
+  renderQueue();
+  renderDetail();
+});
+
+document.getElementById('tabBefore').addEventListener('click', () => {
+  state.activeTab = 'before';
+  updateTabs();
+  renderDetail();
+});
+
+document.getElementById('tabAfter').addEventListener('click', () => {
+  state.activeTab = 'after';
+  updateTabs();
+  renderDetail();
+});
+
+function updateTabs() {
+  document.getElementById('tabBefore').classList.toggle('active', state.activeTab === 'before');
+  document.getElementById('tabAfter').classList.toggle('active', state.activeTab === 'after');
+}
+
+// Drag-and-drop (handles both Web browser files/folders and pywebview native paths)
+const dropzone = document.getElementById('dropzone');
+['dragenter', 'dragover'].forEach(evt => {
+  document.addEventListener(evt, e => {
+    e.preventDefault();
+    dropzone.classList.add('dragover');
+  });
+});
+document.addEventListener('dragleave', e => {
+  e.preventDefault();
+  dropzone.classList.remove('dragover');
+});
+document.addEventListener('drop', async e => {
+  e.preventDefault();
+  dropzone.classList.remove('dragover');
+  if (isDesktop() || state.running) return;
+  const dt = e.dataTransfer;
+  if (!dt) return;
+  const collected = [];
+  if (dt.items && dt.items.length) {
+    const entries = [];
+    for (const item of dt.items) {
+      if (item.webkitGetAsEntry) {
+        const entry = item.webkitGetAsEntry();
+        if (entry) entries.push(entry);
+      }
+    }
+    if (entries.length) {
+      for (const entry of entries) {
+        collected.push(...(await collectEntryFiles(entry)));
+      }
+    }
+  }
+  if (!collected.length && dt.files && dt.files.length) {
+    for (const f of dt.files) collected.push({ file: f, relPath: f.name });
+  }
+  await uploadWebFiles(collected);
+});
+
+// Called from Python when user drops files or folders
+window.onNativeFilesDropped = function(items) {
+  if (state.running) return;
+  mergeInspectedItems(items);
+};
+
+function mergeInspectedItems(newItems) {
+  const existing = new Set(state.items.map(i => i.path));
+  for (const item of newItems) {
+    if (!existing.has(item.path)) {
+      state.items.push({
+        path: item.path,
+        inspection: item.inspection,
+        report: null,
+        error: item.error || null,
+      });
+      existing.add(item.path);
+    }
+  }
+  if (state.selectedIndex === -1 && state.items.length > 0) {
+    state.selectedIndex = 0;
+  }
+  renderQueue();
+  renderDetail();
+}
+
+function renderQueue() {
+  const listEl = document.getElementById('queueList');
+  document.getElementById('queueCount').textContent = `Danh sách ảnh (${state.items.length})`;
+  document.getElementById('runBtn').disabled = state.running || state.items.length === 0;
+
+  if (state.items.length === 0) {
+    listEl.innerHTML = '<div class="queue-empty">Chưa có ảnh nào. Kéo thả ảnh hoặc chọn thư mục để xem trước metadata provenance.</div>';
+    return;
+  }
+
+  listEl.innerHTML = state.items.map((item, idx) => {
+    const ins = item.inspection;
+    const name = ins ? ins.filename : item.path.split(/[\\/]/).pop();
+    const sub = ins
+      ? `${ins.width}×${ins.height} · ${ins.color_mode} · ${ins.removable_count} mục metadata`
+      : (item.error || 'Lỗi đọc file');
+    let statusText = 'Chờ xử lý';
+    let statusCls = '';
+    if (item.error) {
+      statusText = 'Lỗi';
+      statusCls = 'failed';
+    } else if (item.report) {
+      statusText = item.report.passed ? 'Đạt' : 'Không đạt';
+      statusCls = item.report.passed ? 'passed' : 'failed';
+    }
+    return `
+      <div class="queue-item ${idx === state.selectedIndex ? 'selected' : ''}" data-idx="${idx}">
+        <div class="queue-info">
+          <div class="queue-name" title="${esc(item.path)}">${esc(name)}</div>
+          <div class="queue-sub">${esc(sub)}</div>
+        </div>
+        <div class="queue-state ${statusCls}">${statusText}</div>
+      </div>`;
+  }).join('');
+
+  listEl.querySelectorAll('.queue-item').forEach(row => {
+    row.addEventListener('click', () => {
+      state.selectedIndex = Number(row.dataset.idx);
+      renderQueue();
+      renderDetail();
+    });
+  });
+}
+
+function renderDetail() {
+  const body = document.getElementById('detailBody');
+  const titleEl = document.getElementById('detailTitle');
+
+  if (state.selectedIndex < 0 || state.selectedIndex >= state.items.length) {
+    titleEl.textContent = 'Chi tiết ảnh';
+    body.innerHTML = '<div class="empty-state"><div>Chọn một ảnh trong danh sách để xem đầy đủ metadata, provenance và chỉ số chất lượng.</div></div>';
+    return;
+  }
+
+  const item = state.items[state.selectedIndex];
+  const ins = item.inspection;
+  titleEl.textContent = ins ? ins.filename : item.path;
+
+  if (item.error) {
+    body.innerHTML = `<div class="notice-box">Không thể đọc ảnh: ${esc(item.error)}</div>`;
+    return;
+  }
+
+  if (state.activeTab === 'before') {
+    const dpiStr = ins.dpi ? `${ins.dpi[0]} × ${ins.dpi[1]}` : 'Không khai báo';
+    const iccStr = ins.has_icc ? `${ins.icc_name || 'ICC'} (${fmtBytes(ins.icc_size_bytes)})` : 'Không có';
+    const rows = ins.items.length
+      ? ins.items.map(it => `
+          <tr>
+            <td>${esc(it.category)}</td>
+            <td>${esc(it.source)}</td>
+            <td class="mono">${esc(it.key)}</td>
+            <td class="mono">${esc(it.value)}</td>
+            <td class="tag-action ${it.action === 'preserve' ? 'tag-preserve' : 'tag-remove'}">${it.action === 'preserve' ? 'Giữ nguyên' : 'Sẽ xóa'}</td>
+          </tr>`).join('')
+      : '<tr><td colspan="5" style="color:var(--text-hint)">Không tìm thấy trường metadata hay provenance nào.</td></tr>';
+
+    body.innerHTML = `
+      <div class="summary-grid">
+        <div class="summary-cell"><div class="summary-k">Kích thước</div><div class="summary-v">${ins.width} × ${ins.height}</div></div>
+        <div class="summary-cell"><div class="summary-k">Hệ màu / Alpha</div><div class="summary-v">${esc(ins.color_mode)} · ${ins.has_alpha ? 'Có Alpha' : 'Không'}</div></div>
+        <div class="summary-cell"><div class="summary-k">Hướng (Orientation)</div><div class="summary-v">${ins.orientation}${ins.orientation !== 1 ? ' (sẽ chuẩn hóa)' : ' (chuẩn)'}</div></div>
+        <div class="summary-cell"><div class="summary-k">ICC / DPI</div><div class="summary-v">${esc(iccStr)} · ${esc(dpiStr)}</div></div>
+      </div>
+
+      <div class="section-card">
+        <div class="section-head">
+          <span>Toàn bộ thông tin provenance &amp; metadata tìm thấy</span>
+          <span class="sub">${ins.removable_count} trường sẽ bị loại bỏ</span>
+        </div>
+        <table>
+          <thead>
+            <tr><th>Nhóm</th><th>Nguồn</th><th>Trường</th><th>Giá trị</th><th>Xử lý</th></tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    `;
+    return;
+  }
+
+  // After-processing report tab
+  const rep = item.report;
+  if (!rep) {
+    body.innerHTML = '<div class="empty-state"><div>Ảnh này chưa được xử lý. Nhấn "Xử lý tất cả" để chạy kiểm định.</div></div>';
+    return;
+  }
+
+  const m = rep.quality_gate.metrics;
+  const inv = rep.invariants;
+  const metaSum = rep.metadata_summary;
+  const statusHtml = rep.passed
+    ? '<strong class="pass">Đạt ngưỡng nghiệm thu</strong>'
+    : '<strong class="fail">Không đạt ngưỡng — đã trả về ảnh gốc</strong>';
+
+  const failedSection = rep.quality_gate.failed_checks.length
+    ? `<div class="section-card">
+         <div class="section-head"><span>Các tiêu chí không đạt</span></div>
+         <table>
+           <thead><tr><th>Chỉ số</th><th>Đo được</th><th>Ngưỡng yêu cầu</th></tr></thead>
+           <tbody>${rep.quality_gate.failed_checks.map(fc => `
+             <tr><td>${esc(fc.label)}</td><td class="mono">${esc(fc.measured)}</td><td class="mono">${esc(fc.limit)}</td></tr>
+           `).join('')}</tbody>
+         </table>
+       </div>`
+    : '';
+
+  const removedRows = rep.removed_items.length
+    ? rep.removed_items.map(it => `
+        <tr><td>${esc(it.category)}</td><td>${esc(it.source)}</td><td class="mono">${esc(it.key)}</td><td class="mono">${esc(it.value)}</td></tr>
+      `).join('')
+    : '<tr><td colspan="4" style="color:var(--text-hint)">Không có trường metadata nào bị xóa (file gốc đã sạch hoặc ảnh được trả về gốc).</td></tr>';
+
+  const webActions = !isDesktop()
+    ? `<div class="download-row">
+         <a class="link-btn" href="/api/file?download=1&path=${encodeURIComponent(rep.output_path)}">Tải ảnh đã xử lý</a>
+         ${state.lastReportHtml ? `<a class="link-btn" target="_blank" href="/api/file?path=${encodeURIComponent(state.lastReportHtml)}">Xem báo cáo HTML</a>` : ''}
+       </div>`
+    : '';
+
+  body.innerHTML = `
+    <div class="status-banner">
+      <div>
+        <div>${statusHtml}</div>
+        <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">
+          File xuất: <span class="mono">${esc(rep.output_path)}</span>
+        </div>
+        ${webActions}
+      </div>
+      <div style="text-align:right;font-size:12px;color:var(--text-secondary);">
+        <div>${esc(rep.preset_name)} · ${rep.elapsed_ms} ms</div>
+        <div>Phân loại: ${esc(rep.content_profile.content_class)} · Cường độ: ${rep.selected_params ? rep.selected_params.strength_scale : 0}×</div>
+      </div>
+    </div>
+
+    <div class="summary-grid">
+      <div class="summary-cell"><div class="summary-k">Metadata (trước → sau)</div><div class="summary-v">${metaSum.found_removable_count} → ${metaSum.remaining_removable_count}</div></div>
+      <div class="summary-cell"><div class="summary-k">ExifRead độc lập</div><div class="summary-v">${metaSum.independent_exifread_tags === null ? 'Chưa cài' : metaSum.independent_exifread_tags + ' trường'}</div></div>
+      <div class="summary-cell"><div class="summary-k">ICC / DPI</div><div class="summary-v">${inv.icc_preserved ? 'Giữ nguyên' : 'Lỗi'} / ${inv.dpi_preserved ? 'Giữ nguyên' : 'Lỗi'}</div></div>
+      <div class="summary-cell"><div class="summary-k">Kích thước / Alpha</div><div class="summary-v">${inv.dimensions_actual[0]}×${inv.dimensions_actual[1]} · ${inv.alpha_preserved ? 'OK' : 'Lỗi'}</div></div>
+    </div>
+
+    ${failedSection}
+
+    <div class="section-card">
+      <div class="section-head">
+        <span>Chỉ số chất lượng đo được trên file đích</span>
+        <span class="sub">${rep.attempts_count} vòng tự hiệu chỉnh</span>
+      </div>
+      <table>
+        <thead><tr><th>Hạng mục</th><th>Chỉ số đo được</th><th>Ghi chú</th></tr></thead>
+        <tbody>
+          <tr><td>Tương đồng cấu trúc (Q1)</td><td class="mono">SSIM = ${m.ssim} · PSNR = ${m.psnr_db} dB</td><td>Mức biến đổi pixel RMS = ${m.signal_rms_diff}</td></tr>
+          <tr><td>Sai lệch màu toàn ảnh (Q2)</td><td class="mono">ΔE2000 TB = ${m.delta_e_mean} · P99 = ${m.delta_e_p99} · Max = ${m.delta_e_max}</td><td>CIEDE2000 trên ảnh giải mã cuối</td></tr>
+          <tr><td>Vùng phẳng / nền trơn (Q3)</td><td class="mono">ΔE2000 TB = ${m.flat_delta_e_mean} · P99 = ${m.flat_delta_e_p99} · Max = ${m.flat_delta_e_max}</td><td>Tỷ lệ vùng phẳng: ${(m.flat_pixel_ratio * 100).toFixed(1)}%</td></tr>
+          <tr><td>Kiểm soát banding &amp; hạt (Q4)</td><td class="mono">Banding = ${m.flat_banding_index} · Nhiễu phẳng = ${m.flat_noise_delta}</td><td>Đo riêng trên vùng phẳng</td></tr>
+          <tr><td>Viền mép &amp; đường nối (Q4)</td><td class="mono">Lệch sáng viền = ${m.border_luma_shift} · ΔE viền P99 = ${m.border_delta_e_p99} · Đường nối = ${m.seam_ratio}</td><td>Viền 4px và ranh giới lưới 8px</td></tr>
+          <tr><td>Chi tiết vùng texture (Q4)</td><td class="mono">Tỷ lệ giữ chi tiết = ${m.texture_detail_retention}</td><td>${m.has_texture_region ? 'Đã đo trên vùng texture dày' : 'Ảnh ít texture dày'}</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="section-card">
+      <div class="section-head"><span>Metadata &amp; provenance đã loại bỏ</span><span class="sub">${rep.removed_items.length} mục</span></div>
+      <table>
+        <thead><tr><th>Nhóm</th><th>Nguồn</th><th>Trường</th><th>Giá trị gốc</th></tr></thead>
+        <tbody>${removedRows}</tbody>
+      </table>
+    </div>
+
+    <div class="notice-box">${esc(rep.honesty_statement)}</div>
+  `;
+}
+
+// Progress hook invoked from Python background worker
+window.onBatchProgress = function(idx, total, filename, report) {
+  const pct = Math.round((idx / Math.max(1, total)) * 100);
+  document.getElementById('progressText').textContent = `Đang xử lý (${idx}/${total}): ${filename}`;
+  document.getElementById('progressPct').textContent = `${pct}%`;
+  document.getElementById('progressFill').style.width = `${pct}%`;
+
+  if (report) {
+    const match = state.items.find(it => it.path === report.input_path);
+    if (match) match.report = report;
+    renderQueue();
+    if (state.selectedIndex >= 0 && state.items[state.selectedIndex].path === report.input_path) {
+      renderDetail();
+    }
+  }
+};
+
+window.onBatchDone = function(summary) {
+  state.running = false;
+  document.getElementById('progressWrap').classList.remove('visible');
+  document.getElementById('runBtn').disabled = state.items.length === 0;
+  document.getElementById('runBtn').textContent = 'Xử lý tất cả';
+  state.lastBatchDir = summary.output_dir;
+  state.lastReportHtml = summary.report_html_path || '';
+  document.getElementById('openOutBtn').disabled = false;
+
+  for (const rep of summary.reports) {
+    const match = state.items.find(it => it.path === rep.input_path);
+    if (match) match.report = rep;
+  }
+  state.activeTab = 'after';
+  updateTabs();
+  renderQueue();
+  renderDetail();
+};
+
+document.getElementById('runBtn').addEventListener('click', async () => {
+  if (state.running || state.items.length === 0) return;
+  state.running = true;
+  document.getElementById('runBtn').disabled = true;
+  document.getElementById('runBtn').textContent = 'Đang xử lý...';
+  document.getElementById('progressWrap').classList.add('visible');
+  document.getElementById('progressText').textContent = 'Đang khởi tạo...';
+  document.getElementById('progressPct').textContent = '0%';
+  document.getElementById('progressFill').style.width = '0%';
+
+  const paths = state.items.map(it => it.path);
+  const outVal = document.getElementById('outputPath').value.trim();
+
+  if (isDesktop()) {
+    await window.pywebview.api.start_batch(paths, state.outputDir, state.preset);
+  } else {
+    const resp = await fetch('/api/process', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paths, output_dir: outVal || state.defaultOutputDir, preset: state.preset }),
+    });
+    const data = await resp.json();
+    if (!data.job_id) {
+      state.running = false;
+      document.getElementById('runBtn').disabled = false;
+      document.getElementById('runBtn').textContent = 'Xử lý tất cả';
+      document.getElementById('progressWrap').classList.remove('visible');
+      return;
+    }
+    const poll = async () => {
+      const jr = await fetch(`/api/jobs/${data.job_id}`);
+      const job = await jr.json();
+      if (job.reports && job.reports.length) {
+        const lastRep = job.reports[job.reports.length - 1];
+        window.onBatchProgress(job.idx, job.total, job.current_file || lastRep.filename, lastRep);
+      }
+      if (job.status === 'done' && job.summary) {
+        window.onBatchDone(job.summary);
+        return;
+      }
+      if (job.status === 'error') {
+        state.running = false;
+        document.getElementById('runBtn').disabled = false;
+        document.getElementById('runBtn').textContent = 'Xử lý tất cả';
+        document.getElementById('progressWrap').classList.remove('visible');
+        return;
+      }
+      setTimeout(poll, 350);
+    };
+    setTimeout(poll, 250);
+  }
+});
+</script>
+</body>
+</html>

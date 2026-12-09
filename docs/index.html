@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RemoveLayer — Làm sạch metadata và xử lý ảnh cục bộ</title>
+  <meta name="description" content="Công cụ làm sạch metadata (EXIF, XMP, IPTC, C2PA), giữ nguyên ICC/DPI và điều chỉnh tín hiệu ảnh kèm kiểm định chất lượng tự động, xử lý 100% cục bộ." />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#cong-cu">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+            <polyline points="2 12 12 17 22 12"></polyline>
+            <polyline points="2 17 12 22 22 17"></polyline>
+          </svg>
+        </span>
+        <span>RemoveLayer</span>
+      </a>
+      <div class="header-right">
+        <nav class="nav-links" aria-label="Điều hướng chính">
+          <a href="#cong-cu">Công cụ</a>
+          <a href="#quy-trinh">Quy trình</a>
+          <a href="#hoi-dap">Hỏi đáp</a>
+        </nav>
+        <span id="engineStatus" class="engine-pill">Đang kiểm tra...</span>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section id="cong-cu" class="hero">
+      <div class="container">
+        <h1>Làm sạch metadata và lớp provenance trước khi chia sẻ ảnh</h1>
+        <p class="hero-sub">
+          Kiểm tra toàn bộ EXIF, XMP, IPTC, C2PA trước xử lý, loại bỏ sạch ở file đích, giữ nguyên hồ sơ màu ICC, DPI và tự kiểm định chất lượng ảnh trực tiếp trên thiết bị của bạn.
+        </p>
+
+        <div class="tool-card">
+          <div id="dropzone" class="dropzone" role="region" aria-label="Vùng thả ảnh">
+            <div class="dropzone-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="17 8 12 3 7 8"></polyline>
+                <line x1="12" y1="3" x2="12" y2="15"></line>
+              </svg>
+            </div>
+            <div class="dropzone-actions">
+              <button id="pickFilesBtn" class="btn btn-primary" type="button">Chọn ảnh</button>
+              <button id="pickFolderBtn" class="btn btn-secondary" type="button">Chọn thư mục</button>
+              <input id="webFileInput" type="file" multiple accept=".jpg,.jpeg,.png,.webp,.tif,.tiff,.bmp,image/*" hidden />
+              <input id="webFolderInput" type="file" webkitdirectory directory multiple hidden />
+            </div>
+            <p class="dropzone-hint">Hoặc kéo thả nhiều ảnh / cả thư mục vào khung này</p>
+            <p class="dropzone-formats">Hỗ trợ JPEG, PNG, WebP · Ảnh không bao giờ bị tải lên máy chủ ngoài</p>
+          </div>
+
+          <div class="form-controls">
+            <div class="control-row">
+              <span class="control-label">Mức ưu tiên chất lượng</span>
+              <div id="presetControl" class="segmented" role="radiogroup" aria-label="Mức ưu tiên chất lượng">
+                <button class="seg-btn" data-preset="high_fidelity" type="button">Giữ gốc</button>
+                <button class="seg-btn active" data-preset="balanced" type="button">Cân bằng</button>
+                <button class="seg-btn" data-preset="strong" type="button">Mạnh hơn</button>
+              </div>
+            </div>
+            <p id="presetDesc" class="preset-desc">Cân bằng giữa độ trung thực màu sắc và mức điều chỉnh tín hiệu pixel.</p>
+
+            <div id="localOutputBar" class="output-bar">
+              <span class="control-label">Thư mục xuất</span>
+              <input id="outputPath" class="text-input" type="text" placeholder="Thư mục xuất kết quả" />
+              <button id="pickOutBtn" class="btn btn-secondary btn-sm" type="button" style="display:none">Đổi</button>
+              <button id="openOutBtn" class="btn btn-secondary btn-sm" type="button">Mở thư mục</button>
+            </div>
+          </div>
+        </div>
+
+        <p class="consent-note">
+          Khi sử dụng RemoveLayer, bạn đồng ý với
+          <button type="button" data-modal="terms">Điều khoản sử dụng</button>
+          và
+          <button type="button" data-modal="privacy">Chính sách bảo mật</button>.
+        </p>
+      </div>
+    </section>
+
+    <section id="workspaceSection" class="workspace-section">
+      <div class="container">
+        <div class="workspace-card">
+          <div class="workspace-toolbar">
+            <div class="toolbar-left">
+              <strong id="queueTitle">Danh sách ảnh (0)</strong>
+              <button id="clearBtn" class="btn btn-ghost" type="button">Xóa danh sách</button>
+            </div>
+            <div class="toolbar-right">
+              <button id="exportCsvBtn" class="btn btn-secondary btn-sm" type="button" disabled>Xuất CSV</button>
+              <button id="downloadAllBtn" class="btn btn-secondary btn-sm" type="button" disabled>Tải tất cả ảnh</button>
+              <button id="runBtn" class="btn btn-primary btn-sm" type="button" disabled>Xử lý tất cả</button>
+            </div>
+          </div>
+
+          <div id="progressStrip" class="progress-strip">
+            <div class="progress-meta">
+              <span id="progressText">Đang xử lý...</span>
+              <span id="progressPct">0%</span>
+            </div>
+            <div class="progress-track">
+              <div id="progressFill" class="progress-fill"></div>
+            </div>
+          </div>
+
+          <div class="workspace-grid">
+            <div id="queueList" class="queue-pane"></div>
+            <div class="detail-pane">
+              <div class="detail-top">
+                <div id="detailTitle" class="detail-filename">Chi tiết ảnh</div>
+                <div class="tabs">
+                  <button id="tabBefore" class="tab-btn active" type="button">Trước xử lý</button>
+                  <button id="tabAfter" class="tab-btn" type="button">Báo cáo</button>
+                  <button id="tabCompare" class="tab-btn" type="button">So sánh</button>
+                </div>
+              </div>
+              <div id="detailBody"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="quy-trinh" class="info-section">
+      <div class="container">
+        <h2 class="section-title">Quy trình xử lý từng ảnh</h2>
+        <p class="section-sub">Mọi bước đều chạy cục bộ và kiểm tra lại trực tiếp trên file kết quả cuối cùng.</p>
+        <div class="steps-grid">
+          <div class="step-card">
+            <span class="step-num">Bước 1</span>
+            <h3>Đọc provenance trước khi xử lý</h3>
+            <p>Quét trực tiếp cấu trúc nhị phân JPEG, PNG, WebP để liệt kê EXIF, XMP, IPTC, MakerNote, thumbnail và gói C2PA/JUMBF đang nằm trong file.</p>
+          </div>
+          <div class="step-card">
+            <span class="step-num">Bước 2</span>
+            <h3>Điều chỉnh pixel thích ứng &amp; làm sạch file đích</h3>
+            <p>Chuẩn hóa hướng ảnh, điều chỉnh tín hiệu đa tỉ lệ theo vùng phẳng/texture riêng từng ảnh, sau đó lọc container nhị phân sau bước encode và giữ lại ICC + DPI.</p>
+          </div>
+          <div class="step-card">
+            <span class="step-num">Bước 3</span>
+            <h3>Kiểm định chất lượng tự động</h3>
+            <p>Đo SSIM, PSNR, CIEDE2000 toàn ảnh và riêng vùng phẳng, banding, viền mép, đường nối và chi tiết texture. Không đạt ngưỡng thì tự trả về ảnh gốc.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="hoi-dap" class="info-section">
+      <div class="container">
+        <h2 class="section-title">Câu hỏi thường gặp</h2>
+        <p class="section-sub">Thông tin rõ ràng về quyền riêng tư và giới hạn đo đạc của công cụ.</p>
+        <div class="faq-list">
+          <div class="faq-item open">
+            <button class="faq-q" type="button">
+              <span>Ảnh của tôi có bị tải lên máy chủ nào không?</span>
+              <span class="faq-icon">−</span>
+            </button>
+            <div class="faq-a">
+              Không. Toàn bộ quá trình đọc metadata, xử lý pixel và đo chất lượng đều diễn ra cục bộ ngay trên trình duyệt (hoặc trên máy tính khi chạy bản Python nội bộ). Không có ảnh nào được gửi ra ngoài.
+            </div>
+          </div>
+          <div class="faq-item">
+            <button class="faq-q" type="button">
+              <span>Công cụ có giữ nguyên profile màu (ICC), DPI và kênh trong suốt không?</span>
+              <span class="faq-icon">+</span>
+            </button>
+            <div class="faq-a">
+              Có. Công cụ tách và ghi lại nguyên vẹn ICC profile (APP2 / iCCP / ICCP), DPI (JFIF / pHYs), kích thước pixel, hướng hiển thị sau chuẩn hóa và kênh Alpha của PNG.
+            </div>
+          </div>
+          <div class="faq-item">
+            <button class="faq-q" type="button">
+              <span>Công cụ có xác nhận đã xóa sạch 100% watermark ẩn hay không?</span>
+              <span class="faq-icon">+</span>
+            </button>
+            <div class="faq-a">
+              Không. Các bộ phát hiện watermark của bên thứ ba không công khai nên không thể kiểm chứng trực tiếp. RemoveLayer chỉ báo cáo trung thực các chỉ số đo được thực tế: metadata trên file đích đã sạch và chất lượng ảnh đạt ngưỡng kiểm định.
+            </div>
+          </div>
+          <div class="faq-item">
+            <button class="faq-q" type="button">
+              <span>Điều gì xảy ra nếu ảnh không đạt ngưỡng chất lượng?</span>
+              <span class="faq-icon">+</span>
+            </button>
+            <div class="faq-a">
+              Công cụ tự thử nhiều mức cường độ thích ứng. Nếu sau các vòng điều chỉnh vẫn vượt ngưỡng sai màu vùng phẳng, banding hoặc SSIM của preset đã chọn, công cụ trả về nguyên vẹn ảnh gốc và đánh dấu trạng thái Không đạt.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-top">
+        <div>
+          <div class="brand">
+            <span class="brand-mark" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+                <polyline points="2 12 12 17 22 12"></polyline>
+                <polyline points="2 17 12 22 22 17"></polyline>
+              </svg>
+            </span>
+            <span>RemoveLayer</span>
+          </div>
+          <p class="footer-brand-note">
+            Công cụ kiểm tra provenance, làm sạch metadata và chuẩn hóa ảnh cục bộ. Không tải ảnh lên máy chủ, không ghi đè file gốc.
+          </p>
+        </div>
+        <div class="footer-links">
+          <button type="button" data-modal="privacy">Chính sách bảo mật</button>
+          <button type="button" data-modal="terms">Điều khoản sử dụng</button>
+          <button type="button" data-modal="disclaimer">Phạm vi &amp; giới hạn</button>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>© 2026 RemoveLayer. Mọi thao tác xử lý diễn ra cục bộ trên thiết bị người dùng.</span>
+        <span>Dev: <span class="footer-dev">VanKhoa</span></span>
+      </div>
+    </div>
+  </footer>
+
+  <div id="legalModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h2 id="modalTitle">Thông tin</h2>
+        <button id="closeModalBtn" class="btn btn-ghost" type="button">Đóng</button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+      <div class="modal-foot">
+        <button id="acceptModalBtn" class="btn btn-primary btn-sm" type="button">Tôi đã hiểu và đồng ý</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
