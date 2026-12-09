@@ -1460,7 +1460,7 @@ export async function processBrowserFile(file, presetKey = 'balanced') {
 
   let strength = 1.0;
   let flatGuard = 1.0;
-  let jpegQ = preset.jpeg_quality;
+  let jpegQ = Math.max(0.98, preset.jpeg_quality);
   let best = null;
   let lastGate = null;
   let triedUp = false;
@@ -1500,7 +1500,7 @@ export async function processBrowserFile(file, presetKey = 'balanced') {
       strength = Math.min(preset.max_strength_scale * 1.5, strength * 1.45);
       flatGuard = Math.max(0.55, flatGuard * 0.78);
     } else {
-      if (targetFmt === 'JPEG' && jpegQ < 0.99) jpegQ = 0.99;
+      if (targetFmt === 'JPEG' && jpegQ < 1.0) jpegQ = 1.0;
       if (['flat_delta_e_mean', 'flat_delta_e_p99', 'flat_delta_e_max', 'flat_noise_delta', 'flat_banding_index'].some(k => fSet.has(k))) {
         flatGuard *= 1.65;
         strength *= 0.72;

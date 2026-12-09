@@ -57,27 +57,30 @@ async function detectRuntimeAndInit() {
     return;
   }
 
-  // Probe local Python backend if hosted on localhost
-  try {
-    const res = await fetch('/api/info', { cache: 'no-store' });
-    if (res.ok) {
-      const ct = res.headers.get('content-type') || '';
-      if (ct.includes('application/json')) {
-        const info = await res.json();
-        if (info && info.capabilities) {
-          state.runtime = 'localhost';
-          state.presetsMeta = info.presets || PRESETS;
-          state.defaultOutputDir = info.default_output_dir || '';
-          statusEl.textContent = info.capabilities.tier_label;
-          outBar.classList.add('visible');
-          outInput.value = state.defaultOutputDir;
-          updatePresetUI();
-          return;
+  // Probe local Python backend ONLY when served from localhost/127.0.0.1 (avoids 404 on static hosting)
+  const isLocalHost = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
+  if (isLocalHost) {
+    try {
+      const res = await fetch('/api/info', { cache: 'no-store' });
+      if (res.ok) {
+        const ct = res.headers.get('content-type') || '';
+        if (ct.includes('application/json')) {
+          const info = await res.json();
+          if (info && info.capabilities) {
+            state.runtime = 'localhost';
+            state.presetsMeta = info.presets || PRESETS;
+            state.defaultOutputDir = info.default_output_dir || '';
+            statusEl.textContent = info.capabilities.tier_label;
+            outBar.classList.add('visible');
+            outInput.value = state.defaultOutputDir;
+            updatePresetUI();
+            return;
+          }
         }
       }
+    } catch {
+      // Fall through to 100% browser-local mode
     }
-  } catch {
-    // Static web deployment -> 100% browser-local mode
   }
 
   state.runtime = 'browser';
