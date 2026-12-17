@@ -1567,65 +1567,282 @@ const CORNER_ALPHA_48 = (() => {
   return out;
 })();
 
+const CORNER_ALPHA_PEAK = (() => {
+  let mx = 0;
+  for (let i = 0; i < CORNER_ALPHA_48.length; i++) if (CORNER_ALPHA_48[i] > mx) mx = CORNER_ALPHA_48[i];
+  return mx || 0.3053;
+})();
+
+const CORNER_SDF_48 = (() => {
+  const N = 48;
+  const cov = new Float32Array(N * N);
+  const inside = new Uint8Array(N * N);
+  const inX = [], inY = [], outX = [], outY = [];
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      const i = y * N + x;
+      const c = Math.max(0, Math.min(1, CORNER_ALPHA_48[i] / CORNER_ALPHA_PEAK));
+      cov[i] = c;
+      if (c >= 0.5) { inside[i] = 1; inX.push(x); inY.push(y); }
+      else { outX.push(x); outY.push(y); }
+    }
+  }
+  const sdf = new Float32Array(N * N);
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      const i = y * N + x;
+      const c = cov[i];
+      if (c > 0.01 && c < 0.99) {
+        sdf[i] = c - 0.5;
+      } else if (inside[i]) {
+        let minD2 = 1e9;
+        for (let k = 0; k < outX.length; k++) {
+          const dx = x - outX[k], dy = y - outY[k];
+          const d2 = dx * dx + dy * dy;
+          if (d2 < minD2) minD2 = d2;
+        }
+        sdf[i] = Math.sqrt(minD2) - 0.5;
+      } else {
+        let minD2 = 1e9;
+        for (let k = 0; k < inX.length; k++) {
+          const dx = x - inX[k], dy = y - inY[k];
+          const d2 = dx * dx + dy * dy;
+          if (d2 < minD2) minD2 = d2;
+        }
+        sdf[i] = -(Math.sqrt(minD2) - 0.5);
+      }
+    }
+  }
+  return sdf;
+})();
+
 const cornerTemplateCache = new Map();
 
 function sobelXY(plane, w, h) {
   const gx = new Float32Array(w * h);
   const gy = new Float32Array(w * h);
-  const at = (x, y) => {
-    const cx = x < 0 ? 0 : (x >= w ? w - 1 : x);
-    const cy = y < 0 ? 0 : (y >= h ? h - 1 : y);
-    return plane[cy * w + cx];
-  };
   for (let y = 0; y < h; y++) {
+    const ym = y > 0 ? y - 1 : 0;
+    const yp = y + 1 < h ? y + 1 : h - 1;
+    const r0 = ym * w, r1 = y * w, r2 = yp * w;
     for (let x = 0; x < w; x++) {
-      const tl = at(x - 1, y - 1), tc = at(x, y - 1), tr = at(x + 1, y - 1);
-      const ml = at(x - 1, y), mr = at(x + 1, y);
-      const bl = at(x - 1, y + 1), bc = at(x, y + 1), br = at(x + 1, y + 1);
-      gx[y * w + x] = (-tl + tr - 2 * ml + 2 * mr - bl + br) * 0.25;
-      gy[y * w + x] = (-tl - 2 * tc - tr + bl + 2 * bc + br) * 0.25;
+      const xm = x > 0 ? x - 1 : 0;
+      const xp = x + 1 < w ? x + 1 : w - 1;
+      const tl = plane[r0 + xm], tc = plane[r0 + x], tr = plane[r0 + xp];
+      const ml = plane[r1 + xm], mr = plane[r1 + xp];
+      const bl = plane[r2 + xm], bc = plane[r2 + x], br = plane[r2 + xp];
+      gx[r1 + x] = (-tl + tr - 2 * ml + 2 * mr - bl + br) * 0.25;
+      gy[r1 + x] = (-tl - 2 * tc - tr + bl + 2 * bc + br) * 0.25;
     }
   }
   return { gx, gy };
 }
 
+function sepGaussianBlur2d(arr, w, h, sigma, edgeClamp = false) {
+  if (sigma <= 0.04) return arr;
+  const rad = Math.max(1, Math.ceil(2.6 * sigma));
+  const kLen = 2 * rad + 1;
+  const k = new Float32Array(kLen);
+  let kSum = 0;
+  for (let i = -rad; i <= rad; i++) {
+    const v = Math.exp(-0.5 * (i / sigma) ** 2);
+    k[i + rad] = v;
+    kSum += v;
+  }
+  for (let i = 0; i < kLen; i++) k[i] /= kSum;
+
+  const tmp = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      let acc = 0;
+      for (let i = -rad; i <= rad; i++) {
+        let sx = x + i;
+        if (sx < 0 || sx >= w) {
+          if (!edgeClamp) continue;
+          sx = sx < 0 ? 0 : w - 1;
+        }
+        acc += arr[row + sx] * k[i + rad];
+      }
+      tmp[row + x] = acc;
+    }
+  }
+  const out = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      let acc = 0;
+      for (let i = -rad; i <= rad; i++) {
+        let sy = y + i;
+        if (sy < 0 || sy >= h) {
+          if (!edgeClamp) continue;
+          sy = sy < 0 ? 0 : h - 1;
+        }
+        acc += tmp[sy * w + x] * k[i + rad];
+      }
+      out[row + x] = acc;
+    }
+  }
+  return out;
+}
+
+function renderCornerAlphaSdf(outSize, starSize, dx = 0, dy = 0, blurSigma = 0, pad = 0) {
+  if (
+    Math.abs(starSize - 48) < 0.015 &&
+    Math.abs(dx) < 0.015 &&
+    Math.abs(dy) < 0.015 &&
+    blurSigma < 0.04 &&
+    outSize === 48 + 2 * pad
+  ) {
+    if (pad === 0) return CORNER_ALPHA_48;
+    const out = new Float32Array(outSize * outSize);
+    for (let y = 0; y < 48; y++) {
+      const dstRow = (y + pad) * outSize + pad;
+      const srcRow = y * 48;
+      for (let x = 0; x < 48; x++) out[dstRow + x] = CORNER_ALPHA_48[srcRow + x];
+    }
+    return out;
+  }
+
+  const out = new Float32Array(outSize * outSize);
+  const scale = 48.0 / starSize;
+  const invScale = starSize / 48.0;
+  const sampleSdf = (ix, iy) => {
+    const cx = ix < 0 ? 0 : (ix > 47 ? 47 : ix);
+    const cy = iy < 0 ? 0 : (iy > 47 ? 47 : iy);
+    const val = CORNER_SDF_48[cy * 48 + cx];
+    const ox = ix < 0 ? -ix : (ix > 47 ? ix - 47 : 0);
+    const oy = iy < 0 ? -iy : (iy > 47 ? iy - 47 : 0);
+    return (ox === 0 && oy === 0) ? val : (val - Math.hypot(ox, oy));
+  };
+
+  for (let y = 0; y < outSize; y++) {
+    const gy = (y - pad - dy + 0.5) * scale - 0.5;
+    const y0 = Math.floor(gy);
+    const fy = gy - y0;
+    const row = y * outSize;
+    for (let x = 0; x < outSize; x++) {
+      const gx = (x - pad - dx + 0.5) * scale - 0.5;
+      const x0 = Math.floor(gx);
+      const fx = gx - x0;
+      const s00 = sampleSdf(x0, y0);
+      const s10 = sampleSdf(x0 + 1, y0);
+      const s01 = sampleSdf(x0, y0 + 1);
+      const s11 = sampleSdf(x0 + 1, y0 + 1);
+      const sdf = (s00 * (1 - fx) + s10 * fx) * (1 - fy) + (s01 * (1 - fx) + s11 * fx) * fy;
+      const cov = Math.max(0, Math.min(1, sdf * invScale + 0.5));
+      out[row + x] = cov * CORNER_ALPHA_PEAK;
+    }
+  }
+  const res = blurSigma > 0.04 ? sepGaussianBlur2d(out, outSize, outSize, blurSigma, false) : out;
+  for (let i = 0; i < res.length; i++) if (res[i] < 0.0025) res[i] = 0;
+  return res;
+}
+
 function getCornerTemplate(size) {
   let entry = cornerTemplateCache.get(size);
   if (entry) return entry;
-  let alpha;
-  if (size === 48) {
-    alpha = CORNER_ALPHA_48;
-  } else {
-    alpha = new Float32Array(size * size);
-    const scale = 48 / size;
-    for (let y = 0; y < size; y++) {
-      const sy = Math.min(47.999, Math.max(0, (y + 0.5) * scale - 0.5));
-      const y0 = sy | 0; const y1 = Math.min(47, y0 + 1); const fy = sy - y0;
-      for (let x = 0; x < size; x++) {
-        const sx = Math.min(47.999, Math.max(0, (x + 0.5) * scale - 0.5));
-        const x0 = sx | 0; const x1 = Math.min(47, x0 + 1); const fx = sx - x0;
-        const v =
-          (CORNER_ALPHA_48[y0 * 48 + x0] * (1 - fx) + CORNER_ALPHA_48[y0 * 48 + x1] * fx) * (1 - fy) +
-          (CORNER_ALPHA_48[y1 * 48 + x0] * (1 - fx) + CORNER_ALPHA_48[y1 * 48 + x1] * fx) * fy;
-        alpha[y * size + x] = v < 0.004 ? 0 : v;
-      }
-    }
-  }
+  if (cornerTemplateCache.size > 48) cornerTemplateCache.clear();
+
+  const alpha = renderCornerAlphaSdf(size, size, 0, 0, 0, 0);
   const pw = size + 4;
   const pad = new Float32Array(pw * pw);
   for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) pad[(y + 2) * pw + (x + 2)] = alpha[y * size + x];
+    const dRow = (y + 2) * pw + 2;
+    const sRow = y * size;
+    for (let x = 0; x < size; x++) pad[dRow + x] = alpha[sRow + x];
   }
   const { gx: tgx, gy: tgy } = sobelXY(pad, pw, pw);
   let tEnergy = 1e-8;
   const contourIdx = [];
-  for (let i = 0; i < pw * pw; i++) {
-    const e = tgx[i] * tgx[i] + tgy[i] * tgy[i];
-    if (e > 1e-5) { contourIdx.push(i); tEnergy += e; }
+  const qLists = [[], [], [], []];
+  const qEnergies = [1e-8, 1e-8, 1e-8, 1e-8];
+  const mid = pw * 0.5;
+
+  for (let y = 0; y < pw; y++) {
+    for (let x = 0; x < pw; x++) {
+      const i = y * pw + x;
+      const e = tgx[i] * tgx[i] + tgy[i] * tgy[i];
+      if (e > 1e-5) {
+        contourIdx.push(i);
+        tEnergy += e;
+        const qi = (y >= mid ? 2 : 0) + (x >= mid ? 1 : 0);
+        qLists[qi].push(i);
+        qEnergies[qi] += e;
+      }
+    }
   }
-  entry = { alpha, tgx, tgy, tEnergy, contourIdx: new Int32Array(contourIdx), pw };
+
+  // Up to 10 evenly spaced contour samples per quadrant for fast ROI pyramid scan
+  const sparsePts = [];
+  let sparseEnergy = 1e-8;
+  for (let q = 0; q < 4; q++) {
+    const lst = qLists[q];
+    if (!lst.length) continue;
+    const nPick = Math.min(10, lst.length);
+    for (let k = 0; k < nPick; k++) {
+      const idx = lst[Math.floor((k * (lst.length - 1)) / Math.max(1, nPick - 1))];
+      const oy = (idx / pw) | 0;
+      const ox = idx - oy * pw;
+      const tx = tgx[idx], ty = tgy[idx];
+      sparsePts.push(ox, oy, tx, ty);
+      sparseEnergy += tx * tx + ty * ty;
+    }
+  }
+
+  entry = {
+    size,
+    alpha,
+    tgx,
+    tgy,
+    tEnergy,
+    contourIdx: new Int32Array(contourIdx),
+    quadIdx: qLists.map(l => new Int32Array(l)),
+    quadEnergies: qEnergies,
+    sparsePts: new Float32Array(sparsePts),
+    sparseEnergy,
+    pw,
+  };
   cornerTemplateCache.set(size, entry);
   return entry;
+}
+
+function medianOf(arr) {
+  if (!arr.length) return 128;
+  arr.sort((a, b) => a - b);
+  return arr[arr.length >> 1];
+}
+
+function extractPaddedLuma(luma, W, H, x0, y0, bw, bh) {
+  const out = new Float32Array(bw * bh);
+  for (let y = 0; y < bh; y++) {
+    const sy = y0 + y < 0 ? 0 : (y0 + y >= H ? H - 1 : y0 + y);
+    const sRow = sy * W;
+    const dRow = y * bw;
+    for (let x = 0; x < bw; x++) {
+      const sx = x0 + x < 0 ? 0 : (x0 + x >= W ? W - 1 : x0 + x);
+      out[dRow + x] = luma[sRow + sx];
+    }
+  }
+  return out;
+}
+
+function extractPaddedRgb(rgba, W, H, x0, y0, bw, bh) {
+  const out = new Float32Array(bw * bh * 3);
+  for (let y = 0; y < bh; y++) {
+    const sy = y0 + y < 0 ? 0 : (y0 + y >= H ? H - 1 : y0 + y);
+    const sRow = sy * W;
+    const dRow = y * bw;
+    for (let x = 0; x < bw; x++) {
+      const sx = x0 + x < 0 ? 0 : (x0 + x >= W ? W - 1 : x0 + x);
+      const sp = (sRow + sx) * 4;
+      const dp = (dRow + x) * 3;
+      out[dp] = rgba[sp];
+      out[dp + 1] = rgba[sp + 1];
+      out[dp + 2] = rgba[sp + 2];
+    }
+  }
+  return out;
 }
 
 function getCornerCandidates(w, h) {
@@ -1635,175 +1852,1057 @@ function getCornerCandidates(w, h) {
     [96, 64, 64, 'lg_96_m64', true],
     [96, 96, 96, '4k_96_m96', true],
     [96, 192, 192, '4k_96_m192', true],
-    [48, 64, 64, 'std_48_m64', false],
-    [64, 64, 64, 'std_64_m64', false],
+    [128, 96, 96, 'xl_128_m96', false],
     [64, 48, 48, 'std_64_m48', false],
+    [64, 64, 64, 'std_64_m64', false],
+    [48, 64, 64, 'std_48_m64', false],
     [32, 32, 32, 'sm_32_m32', false],
     [24, 48, 48, 'half2k_24_m48', false],
   ];
   const s2k = Math.sqrt((w * h) / (2720 * 1530));
   const sz2k = Math.round(48 * s2k);
   const mr2k = Math.round(96 * s2k);
-  if (sz2k >= 16 && sz2k <= 160) raw.push([sz2k, mr2k, mr2k, `prop2k_${sz2k}_m${mr2k}`, false]);
+  if (sz2k >= 18 && sz2k <= 160) raw.push([sz2k, mr2k, mr2k, `prop2k_${sz2k}_m${mr2k}`, false]);
 
   const s1k = Math.min(w, h) / 1024;
   const sz1k = Math.round(48 * s1k);
   const mr1k = Math.round(32 * s1k);
-  if (sz1k >= 16 && sz1k <= 160) raw.push([sz1k, mr1k, mr1k, `prop1k_${sz1k}_m${mr1k}`, false]);
+  if (sz1k >= 18 && sz1k <= 160) raw.push([sz1k, mr1k, mr1k, `prop1k_${sz1k}_m${mr1k}`, false]);
 
   const out = [];
   const seen = new Set();
   for (const [sz, mr, mb, tag, isPri] of raw) {
     const x = w - mr - sz;
     const y = h - mb - sz;
-    if (x < 2 || y < 2 || x + sz + 2 > w || y + sz + 2 > h) continue;
+    if (x < 0 || y < 0 || x + sz > w || y + sz > h) continue;
     const key = `${sz}_${x}_${y}`;
     if (!seen.has(key)) { seen.add(key); out.push({ sz, x, y, tag, isPri }); }
   }
   return out;
 }
 
-function scoreCornerPatch(rgba, W, x, y, sz) {
+function scoreCornerIntPatch(luma, W, H, x, y, sz) {
   const tpl = getCornerTemplate(sz);
-  const { alpha, tgx, tgy, tEnergy, contourIdx, pw } = tpl;
-  const padLuma = new Float32Array(pw * pw);
-  const bgVals = [];
-  for (let py = 0; py < pw; py++) {
-    const sy = y - 2 + py;
-    const rowOff = sy * W;
-    for (let px = 0; px < pw; px++) {
-      const sx = x - 2 + px;
-      const p = (rowOff + sx) * 4;
-      const Y = 0.2126 * rgba[p] + 0.7152 * rgba[p + 1] + 0.0722 * rgba[p + 2];
-      padLuma[py * pw + px] = Y;
-      if (py >= 2 && py < pw - 2 && px >= 2 && px < pw - 2) {
-        if (alpha[(py - 2) * sz + (px - 2)] < 0.005) bgVals.push(Y);
-      }
-    }
-  }
+  const { alpha, tgx, tgy, tEnergy, contourIdx, quadIdx, quadEnergies, pw } = tpl;
+  const padLuma = extractPaddedLuma(luma, W, H, x - 2, y - 2, pw, pw);
   const { gx: pgx, gy: pgy } = sobelXY(padLuma, pw, pw);
-  let dot = 0;
-  let pEnergy = 1e-8;
+
+  let dot = 0, pEnergy = 1e-8, maxVal = 0;
+  for (let i = 0; i < padLuma.length; i++) if (padLuma[i] > maxVal) maxVal = padLuma[i];
+
   for (let k = 0; k < contourIdx.length; k++) {
     const idx = contourIdx[k];
     dot += pgx[idx] * tgx[idx] + pgy[idx] * tgy[idx];
     pEnergy += pgx[idx] * pgx[idx] + pgy[idx] * pgy[idx];
   }
-  const gradNcc = dot / Math.sqrt(pEnergy * tEnergy);
-  bgVals.sort((a, b) => a - b);
-  const bgMean = bgVals.length ? bgVals[bgVals.length >> 1] : 128;
-  const gEst = dot / (Math.max(8, CORNER_WM_WHITE - bgMean) * tEnergy);
-  return { gradNcc, gEst, bgMean, pEnergy };
+  let gradNcc = dot / Math.sqrt(pEnergy * tEnergy);
+  let dLuma = dot / tEnergy;
+
+  if (maxVal >= 252.5) {
+    let dotU = 0, peU = 1e-8, teU = 0;
+    for (let k = 0; k < contourIdx.length; k++) {
+      const idx = contourIdx[k];
+      if (padLuma[idx] < 252.0) {
+        dotU += pgx[idx] * tgx[idx] + pgy[idx] * tgy[idx];
+        peU += pgx[idx] * pgx[idx] + pgy[idx] * pgy[idx];
+        teU += tgx[idx] * tgx[idx] + tgy[idx] * tgy[idx];
+      }
+    }
+    if (teU >= 0.16 * tEnergy && dotU > 0) {
+      const nccU = dotU / Math.sqrt(peU * teU);
+      if (nccU > gradNcc) { gradNcc = nccU; dLuma = dotU / teU; }
+    }
+  }
+
+  const bgVals = [];
+  for (let py = 0; py < sz; py++) {
+    const pRow = (py + 2) * pw + 2;
+    const aRow = py * sz;
+    for (let px = 0; px < sz; px++) {
+      if (alpha[aRow + px] < 0.005) bgVals.push(padLuma[pRow + px]);
+    }
+  }
+  const bgMed = medianOf(bgVals);
+
+  const qNccs = [0, 0, 0, 0];
+  const qBgs = [bgMed, bgMed, bgMed, bgMed];
+  for (let q = 0; q < 4; q++) {
+    const ql = quadIdx[q];
+    if (!ql.length) continue;
+    let qd = 0, qpe = 1e-8;
+    const vals = [];
+    for (let k = 0; k < ql.length; k++) {
+      const idx = ql[k];
+      qd += pgx[idx] * tgx[idx] + pgy[idx] * tgy[idx];
+      qpe += pgx[idx] * pgx[idx] + pgy[idx] * pgy[idx];
+      vals.push(padLuma[idx]);
+    }
+    qNccs[q] = qd / Math.sqrt(qpe * quadEnergies[q]);
+    qBgs[q] = medianOf(vals);
+  }
+  return { gradNcc, dLuma, bgMed, pEnergy, qNccs, qBgs };
 }
 
-function detectAndRemoveCornerMarkInPlace(rgba, W, H) {
-  if (W < 64 || H < 64) return { detected: false, removed: false };
-  const cands = getCornerCandidates(W, H);
-  if (!cands.length) return { detected: false, removed: false };
-
-  let best = null;
-  for (const c of cands) {
-    const sc = scoreCornerPatch(rgba, W, c.x, c.y, c.sz);
-    if (!best || sc.gradNcc > best.gradNcc) best = { ...c, ...sc };
+function quadSymmetryOk(qNccs, qBgs, strict) {
+  let active = [];
+  for (let i = 0; i < 4; i++) if (qBgs[i] < 236.0) active.push(qNccs[i]);
+  if (!active.length) {
+    for (let i = 0; i < 4; i++) if (qBgs[i] < 252.5) active.push(qNccs[i]);
+    if (!active.length) active = qNccs.slice();
   }
-  if (!best) return { detected: false, removed: false };
+  active.sort((a, b) => b - a);
+  if (strict) {
+    if (active.length >= 4) {
+      const med = 0.5 * (active[1] + active[2]);
+      return active[2] >= 0.30 && active[3] >= 0.14 && med >= 0.40;
+    }
+    if (active.length >= 2) return active[1] >= 0.38 && active[active.length - 1] >= 0.22;
+    return active[0] >= 0.62;
+  } else {
+    if (active.length >= 4) return active[2] >= 0.18 && active[3] >= 0.02;
+    if (active.length >= 2) return active[1] >= 0.26;
+    return active[0] >= 0.45;
+  }
+}
 
-  if (best.gradNcc >= 0.22) {
-    const bx = best.x; const by = best.y; const sz = best.sz;
+function downsample2xPlane(img, w, h) {
+  const w2 = w >> 1, h2 = h >> 1;
+  if (w2 < 2 || h2 < 2) return { data: img, w, h };
+  const out = new Float32Array(w2 * h2);
+  for (let y = 0; y < h2; y++) {
+    const r0 = (y * 2) * w, r1 = (y * 2 + 1) * w, dr = y * w2;
+    for (let x = 0; x < w2; x++) {
+      const x2 = x * 2;
+      out[dr + x] = 0.25 * (img[r0 + x2] + img[r0 + x2 + 1] + img[r1 + x2] + img[r1 + x2 + 1]);
+    }
+  }
+  return { data: out, w: w2, h: h2 };
+}
+
+function padEdge2(img, w, h) {
+  const pw = w + 4, ph = h + 4;
+  const out = new Float32Array(pw * ph);
+  for (let y = 0; y < ph; y++) {
+    const sy = y < 2 ? 0 : (y >= h + 2 ? h - 1 : y - 2);
+    const sRow = sy * w, dRow = y * pw;
+    for (let x = 0; x < pw; x++) {
+      const sx = x < 2 ? 0 : (x >= w + 2 ? w - 1 : x - 2);
+      out[dRow + x] = img[sRow + sx];
+    }
+  }
+  return { data: out, w: pw, h: ph };
+}
+
+function scanCornerRoiMultiscale(luma, W, H, maxPeaks = 4) {
+  const roiW = Math.min(W, Math.max(440, Math.round(W * 0.38)));
+  const roiH = Math.min(H, Math.max(440, Math.round(H * 0.38)));
+  const rx0 = W - roiW;
+  const ry0 = H - roiH;
+
+  const roi = new Float32Array(roiW * roiH);
+  for (let y = 0; y < roiH; y++) {
+    const sRow = (ry0 + y) * W + rx0;
+    const dRow = y * roiW;
+    for (let x = 0; x < roiW; x++) roi[dRow + x] = luma[sRow + x];
+  }
+
+  const buildPyrLevel = (src, sw, sh) => {
+    const p = padEdge2(src, sw, sh);
+    const { gx, gy } = sobelXY(p.data, p.w, p.h);
+    const g2 = new Float32Array(gx.length);
+    for (let i = 0; i < gx.length; i++) g2[i] = gx[i] * gx[i] + gy[i] * gy[i];
+    return { gx, gy, g2, w: p.w, h: p.h, origW: sw, origH: sh };
+  };
+
+  const p1 = buildPyrLevel(roi, roiW, roiH);
+  const d2 = downsample2xPlane(roi, roiW, roiH);
+  const p2 = buildPyrLevel(d2.data, d2.w, d2.h);
+  const d4 = downsample2xPlane(d2.data, d2.w, d2.h);
+  const p4 = buildPyrLevel(d4.data, d4.w, d4.h);
+
+  const scales = [22, 26, 28, 32, 36, 42, 48, 56, 64, 72, 84, 96, 112, 128, 144];
+  const rawPeaks = [];
+
+  for (const sz of scales) {
+    if (sz > Math.min(roiW, roiH) - 2) continue;
+    let pyr, lv, psz, step;
+    if (sz >= 64 && Math.min(p4.origW, p4.origH) >= (sz >> 2) + 6) {
+      pyr = 4; lv = p4; psz = Math.max(12, Math.round(sz / 4)); step = 1;
+    } else if (sz >= 28 && Math.min(p2.origW, p2.origH) >= (sz >> 1) + 6) {
+      pyr = 2; lv = p2; psz = Math.max(12, Math.round(sz / 2)); step = 1;
+    } else {
+      pyr = 1; lv = p1; psz = sz; step = 2;
+    }
+
+    const tpl = getCornerTemplate(psz);
+    const pts = tpl.sparsePts;
+    const nPts = pts.length >> 2;
+    if (!nPts) continue;
+    const pw = psz + 4;
+    const maxY = lv.h - pw + 1;
+    const maxX = lv.w - pw + 1;
+    if (maxY <= 0 || maxX <= 0) continue;
+
+    const gH = Math.ceil(maxY / step);
+    const gW = Math.ceil(maxX / step);
+    const nccMap = new Float32Array(gW * gH);
+    const { gx, gy, g2, w: lw } = lv;
+    const tEn = tpl.sparseEnergy;
+
+    for (let gyi = 0; gyi < gH; gyi++) {
+      const by = gyi * step;
+      const dstRow = gyi * gW;
+      for (let gxi = 0; gxi < gW; gxi++) {
+        const bx = gxi * step;
+        let dot = 0, pe = 1e-6;
+        for (let k = 0; k < pts.length; k += 4) {
+          const idx = (by + pts[k + 1]) * lw + (bx + pts[k]);
+          dot += gx[idx] * pts[k + 2] + gy[idx] * pts[k + 3];
+          pe += g2[idx];
+        }
+        nccMap[dstRow + gxi] = dot / Math.sqrt(pe * tEn);
+      }
+    }
+
+    for (let p = 0; p < 2; p++) {
+      let bestVal = -1, bestIdx = -1;
+      for (let i = 0; i < nccMap.length; i++) {
+        if (nccMap[i] > bestVal) { bestVal = nccMap[i]; bestIdx = i; }
+      }
+      if (bestVal < 0.36 || bestIdx < 0) break;
+      const gyi = (bestIdx / gW) | 0;
+      const gxi = bestIdx - gyi * gW;
+      const radS = Math.max(3, Math.floor(psz / (2 * step)));
+      for (let y = Math.max(0, gyi - radS); y <= Math.min(gH - 1, gyi + radS); y++) {
+        const r = y * gW;
+        for (let x = Math.max(0, gxi - radS); x <= Math.min(gW - 1, gxi + radS); x++) nccMap[r + x] = -1;
+      }
+      const fullX = Math.max(0, Math.min(W - sz, rx0 + Math.round(gxi * step * pyr)));
+      const fullY = Math.max(0, Math.min(H - sz, ry0 + Math.round(gyi * step * pyr)));
+      rawPeaks.push({ score: bestVal, x: fullX, y: fullY, sz });
+    }
+  }
+
+  rawPeaks.sort((a, b) => b.score - a.score);
+  const selected = [];
+  for (const pk of rawPeaks) {
+    const cx = pk.x + pk.sz * 0.5, cy = pk.y + pk.sz * 0.5;
+    let dup = false;
+    for (const s of selected) {
+      const scx = s.x + s.sz * 0.5, scy = s.y + s.sz * 0.5;
+      if (Math.hypot(cx - scx, cy - scy) < Math.max(pk.sz, s.sz) * 0.45 && Math.abs(pk.sz - s.sz) <= Math.max(4, Math.floor(0.14 * s.sz))) {
+        dup = true; break;
+      }
+    }
+    if (!dup) {
+      selected.push({ x: pk.x, y: pk.y, sz: pk.sz, score: pk.score, tag: `roi_s${pk.sz}` });
+      if (selected.length >= maxPeaks) break;
+    }
+  }
+  return selected;
+}
+
+function estimateSmoothSurround(rgbPatch, alpha, sz) {
+  const n = sz * sz;
+  const known = new Uint8Array(n);
+  let knownCnt = 0;
+  for (let i = 0; i < n; i++) if (alpha[i] < 0.005) { known[i] = 1; knownCnt++; }
+  const surf = new Float32Array(rgbPatch);
+  if (knownCnt === 0 || knownCnt === n) return surf;
+
+  for (let c = 0; c < 3; c++) {
+    const vals = [];
+    for (let i = 0; i < n; i++) if (known[i]) vals.push(rgbPatch[i * 3 + c]);
+    const med = medianOf(vals);
+    for (let i = 0; i < n; i++) if (!known[i]) surf[i * 3 + c] = med;
+  }
+  const tmp = new Float32Array(surf.length);
+  for (let it = 0; it < 16; it++) {
+    for (let y = 0; y < sz; y++) {
+      const ym = y > 0 ? y - 1 : 0;
+      const yp = y + 1 < sz ? y + 1 : sz - 1;
+      for (let x = 0; x < sz; x++) {
+        const i = y * sz + x;
+        const p = i * 3;
+        if (known[i]) {
+          tmp[p] = surf[p]; tmp[p + 1] = surf[p + 1]; tmp[p + 2] = surf[p + 2];
+        } else {
+          const xm = x > 0 ? x - 1 : 0;
+          const xp = x + 1 < sz ? x + 1 : sz - 1;
+          const pU = (ym * sz + x) * 3, pD = (yp * sz + x) * 3;
+          const pL = (y * sz + xm) * 3, pR = (y * sz + xp) * 3;
+          tmp[p] = 0.25 * (surf[pU] + surf[pD] + surf[pL] + surf[pR]);
+          tmp[p + 1] = 0.25 * (surf[pU + 1] + surf[pD + 1] + surf[pL + 1] + surf[pR + 1]);
+          tmp[p + 2] = 0.25 * (surf[pU + 2] + surf[pD + 2] + surf[pL + 2] + surf[pR + 2]);
+        }
+      }
+    }
+    surf.set(tmp);
+  }
+  return surf;
+}
+
+function estimateWmRgbAndInvert(rgbPatch, alpha, tgx, tgy, contourIdx, sz, isNative48, surroundRgb, blurSigma = 0) {
+  const n = sz * sz;
+  const aEff = new Float32Array(n);
+  const inv1ma = new Float32Array(n);
+  const beta = new Float32Array(n);
+  let aMax = 0;
+  for (let i = 0; i < n; i++) {
+    const a = Math.max(0, Math.min(CORNER_WM_MAX_ALPHA, alpha[i]));
+    aEff[i] = a;
+    if (a > aMax) aMax = a;
+    const inv = 1.0 / Math.max(1.0 - CORNER_WM_MAX_ALPHA, 1.0 - a);
+    inv1ma[i] = inv;
+    beta[i] = a * inv;
+  }
+  const { gx: bgx, gy: bgy } = sobelXY(beta, sz, sz);
+  const coreThresh = Math.max(0.18, 0.72 * aMax);
+
+  let tTotalEn = 1e-8;
+  for (let k = 0; k < contourIdx.length; k++) {
+    const idx = contourIdx[k];
+    tTotalEn += tgx[idx] * tgx[idx] + tgy[idx] * tgy[idx];
+  }
+
+  const wRaw = [CORNER_WM_WHITE, CORNER_WM_WHITE, CORNER_WM_WHITE];
+  const chNcc = [0, 0, 0];
+  const chBg = [128, 128, 128];
+  const chUnclip = [false, false, false];
+  const plane = new Float32Array(n);
+  const rec0 = new Float32Array(n);
+
+  for (let c = 0; c < 3; c++) {
+    const bgVals = [];
+    for (let i = 0; i < n; i++) {
+      const v = rgbPatch[i * 3 + c];
+      plane[i] = v;
+      if (aEff[i] < 0.005) bgVals.push(v);
+    }
+    const bgC = medianOf(bgVals);
+    chBg[c] = bgC;
+
+    const { gx: pgx, gy: pgy } = sobelXY(plane, sz, sz);
+    let dotC = 0, peC = 1e-8, teV = 0;
+    for (let k = 0; k < contourIdx.length; k++) {
+      const idx = contourIdx[k];
+      if (plane[idx] < 252.5) {
+        dotC += pgx[idx] * tgx[idx] + pgy[idx] * tgy[idx];
+        peC += pgx[idx] * pgx[idx] + pgy[idx] * pgy[idx];
+        teV += tgx[idx] * tgx[idx] + tgy[idx] * tgy[idx];
+      }
+    }
+    if (teV < 0.14 * tTotalEn) {
+      wRaw[c] = Math.min(255.0, Math.max(CORNER_WM_WHITE, bgC));
+      chNcc[c] = 0;
+      chUnclip[c] = false;
+      continue;
+    }
+    chNcc[c] = dotC / Math.sqrt(peC * teV);
+    chUnclip[c] = true;
+
+    let wGrad = bgC + dotC / teV;
+    for (let i = 0; i < n; i++) rec0[i] = (plane[i] - aEff[i] * wGrad) * inv1ma[i];
+    const { gx: rgx, gy: rgy } = sobelXY(rec0, sz, sz);
+    let bDot = 0, bEn = 0;
+    for (let i = 0; i < n; i++) {
+      const bm2 = bgx[i] * bgx[i] + bgy[i] * bgy[i];
+      if (bm2 > 1e-5 && plane[i] < 252.5) {
+        bDot += rgx[i] * bgx[i] + rgy[i] * bgy[i];
+        bEn += bm2;
+      }
+    }
+    if (bEn > 1e-6) wGrad += bDot / bEn;
+
+    const coreSamples = [];
+    for (let i = 0; i < n; i++) {
+      if (aEff[i] >= coreThresh && plane[i] < 252.5) {
+        const sc = surroundRgb[i * 3 + c];
+        coreSamples.push(sc + (plane[i] - sc) / Math.max(aEff[i], 0.05));
+      }
+    }
+    let wEst = wGrad;
+    if (coreSamples.length >= 16) {
+      const wPlat = medianOf(coreSamples);
+      const div = Math.abs(wGrad - wPlat);
+      if (blurSigma >= 0.15 || div > 14.0) {
+        const pw = (blurSigma >= 0.25 || div > 22.0) ? 0.78 : 0.60;
+        wEst = pw * wPlat + (1 - pw) * wGrad;
+      } else {
+        wEst = 0.35 * wPlat + 0.65 * wGrad;
+      }
+    }
+    wRaw[c] = Math.max(bgC + 1.0, Math.min(390.0, wEst));
+  }
+
+  const activeIdx = [];
+  for (let c = 0; c < 3; c++) if (chUnclip[c] && chNcc[c] > 0.22) activeIdx.push(c);
+  const wFinal = wRaw.slice();
+
+  if (activeIdx.length > 0) {
+    let minV = 1e9, maxV = -1e9, maxDev = 0;
+    for (const c of activeIdx) {
+      if (wRaw[c] < minV) minV = wRaw[c];
+      if (wRaw[c] > maxV) maxV = wRaw[c];
+      const d = Math.abs(wRaw[c] - CORNER_WM_WHITE);
+      if (d > maxDev) maxDev = d;
+    }
+    const spread = maxV - minV;
+    if ((isNative48 && maxDev <= 12.0 && spread <= 14.0) || (!isNative48 && maxDev <= 10.5 && spread <= 13.0)) {
+      for (const c of activeIdx) wFinal[c] = CORNER_WM_WHITE;
+    } else {
+      let wSum = 0, wWt = 1e-8;
+      for (const c of activeIdx) {
+        const wt = Math.max(0, chNcc[c]) ** 2;
+        wSum += wRaw[c] * wt; wWt += wt;
+      }
+      const wMean = wSum / wWt;
+      for (let c = 0; c < 3; c++) {
+        if (chUnclip[c]) {
+          const trust = Math.max(0, Math.min(1, (chNcc[c] - 0.18) / 0.42));
+          wFinal[c] = trust * wRaw[c] + (1 - trust) * wMean;
+        } else {
+          wFinal[c] = Math.min(255.0, Math.max(chBg[c], wMean));
+        }
+      }
+    }
+  } else {
+    wFinal[0] = wFinal[1] = wFinal[2] = CORNER_WM_WHITE;
+  }
+
+  const rec = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const a = aEff[i], inv = inv1ma[i], p = i * 3;
+    for (let c = 0; c < 3; c++) {
+      const pc = rgbPatch[p + c];
+      let rc = (pc - a * wFinal[c]) * inv;
+      if (pc >= 246.0 && a > 0.005) {
+        const sc = surroundRgb[p + c];
+        const satW = Math.min(1, (pc - 246.0) / 8.5);
+        const surrSat = Math.max(0, Math.min(1, (sc - 242.0) / 12.0));
+        const guardFloor = Math.min(pc, sc) - 1.0;
+        const hi = Math.max(rc, guardFloor);
+        rc = rc * (1 - satW * surrSat) + hi * (satW * surrSat);
+        if (pc >= 253.5 && a > 0.04 && sc < 252.0) {
+          const clipMix = Math.min(1, (pc - 252.5) / 2.5) * 0.72;
+          rc = rc * (1 - clipMix) + Math.max(rc, sc) * clipMix;
+        }
+      }
+      rec[p + c] = rc < 0 ? 0 : (rc > 255 ? 255 : rc);
+    }
+  }
+  return { rec, wmRgb: wFinal, aEff };
+}
+
+function ycbcrChromaAlphaRefine(rgbPatch, recRgb, alphaY, wmRgb, evalMask, sz) {
+  const n = sz * sz;
+  const cb0 = new Float32Array(n), cr0 = new Float32Array(n);
+  const yRec = new Float32Array(n), cbCur = new Float32Array(n), crCur = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const p = i * 3;
+    const r0 = rgbPatch[p], g0 = rgbPatch[p + 1], b0 = rgbPatch[p + 2];
+    cb0[i] = -0.168736 * r0 - 0.331264 * g0 + 0.5 * b0;
+    cr0[i] = 0.5 * r0 - 0.418688 * g0 - 0.081312 * b0;
+    const rr = recRgb[p], rg = recRgb[p + 1], rb = recRgb[p + 2];
+    yRec[i] = 0.299 * rr + 0.587 * rg + 0.114 * rb;
+    cbCur[i] = -0.168736 * rr - 0.331264 * rg + 0.5 * rb;
+    crCur[i] = 0.5 * rr - 0.418688 * rg - 0.081312 * rb;
+  }
+  const wCb = -0.168736 * wmRgb[0] - 0.331264 * wmRgb[1] + 0.5 * wmRgb[2];
+  const wCr = 0.5 * wmRgb[0] - 0.418688 * wmRgb[1] - 0.081312 * wmRgb[2];
+
+  const chromaEnergy = (cb, cr) => {
+    const g1 = sobelXY(cb, sz, sz), g2 = sobelXY(cr, sz, sz);
+    let e = 0;
+    for (let i = 0; i < n; i++) {
+      if (evalMask[i]) e += g1.gx[i] ** 2 + g1.gy[i] ** 2 + g2.gx[i] ** 2 + g2.gy[i] ** 2;
+    }
+    return e;
+  };
+
+  let bestE = chromaEnergy(cbCur, crCur);
+  let bestCb = cbCur, bestCr = crCur, improved = false;
+  for (const sigC of [0.65, 0.95, 1.25]) {
+    const ac = sepGaussianBlur2d(alphaY, sz, sz, sigC, false);
+    const cbCand = new Float32Array(n), crCand = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const a = Math.max(0, Math.min(CORNER_WM_MAX_ALPHA, ac[i]));
+      const inv = 1.0 / Math.max(1.0 - CORNER_WM_MAX_ALPHA, 1.0 - a);
+      cbCand[i] = (cb0[i] - a * wCb) * inv;
+      crCand[i] = (cr0[i] - a * wCr) * inv;
+    }
+    const e = chromaEnergy(cbCand, crCand);
+    if (e < bestE * 0.92) { bestE = e; bestCb = cbCand; bestCr = crCand; improved = true; }
+  }
+  if (!improved) return recRgb;
+
+  const out = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const y = yRec[i], cb = bestCb[i], cr = bestCr[i], p = i * 3;
+    out[p] = Math.max(0, Math.min(255, y + 1.402 * cr));
+    out[p + 1] = Math.max(0, Math.min(255, y - 0.344136 * cb - 0.714136 * cr));
+    out[p + 2] = Math.max(0, Math.min(255, y + 1.772 * cb));
+  }
+  return out;
+}
+
+function refineCornerContinuousParams(rgba, luma, W, H, x0, y0, sz0, isCanon48) {
+  const maxDs = isCanon48 ? 0 : Math.max(6, Math.round(sz0 * 0.22));
+  const maxSz = Math.min(168, sz0 + maxDs);
+  const minSz = Math.max(18, sz0 - maxDs);
+  const rPos = sz0 >= 56 ? 4 : 3;
+  const margin = maxDs + rPos + 6;
+
+  const wx0 = x0 - margin, wy0 = y0 - margin;
+  const winSz = maxSz + 2 * margin + 4;
+  const lumaWin = extractPaddedLuma(luma, W, H, wx0, wy0, winSz, winSz);
+  const { gx: gxWin, gy: gyWin } = sobelXY(lumaWin, winSz, winSz);
+
+  const winScore = (px, py, psz) => {
+    const ox = (px - 2) - wx0, oy = (py - 2) - wy0;
+    const tpl = getCornerTemplate(psz);
+    const { tgx, tgy, tEnergy, contourIdx, pw } = tpl;
+    if (ox < 0 || oy < 0 || ox + pw > winSz || oy + pw > winSz) return -1;
+    let dot = 0, pe = 1e-8, maxV = 0;
+    for (let k = 0; k < contourIdx.length; k++) {
+      const ci = contourIdx[k];
+      const cy = (ci / pw) | 0, cx = ci - cy * pw;
+      const wi = (oy + cy) * winSz + (ox + cx);
+      const gx = gxWin[wi], gy = gyWin[wi];
+      dot += gx * tgx[ci] + gy * tgy[ci];
+      pe += gx * gx + gy * gy;
+      if (lumaWin[wi] > maxV) maxV = lumaWin[wi];
+    }
+    let ncc = dot / Math.sqrt(pe * tEnergy);
+    if (maxV >= 252.5) {
+      let dotU = 0, peU = 1e-8, teU = 0;
+      for (let k = 0; k < contourIdx.length; k++) {
+        const ci = contourIdx[k];
+        const cy = (ci / pw) | 0, cx = ci - cy * pw;
+        const wi = (oy + cy) * winSz + (ox + cx);
+        if (lumaWin[wi] < 252.0) {
+          dotU += gxWin[wi] * tgx[ci] + gyWin[wi] * tgy[ci];
+          peU += gxWin[wi] * gxWin[wi] + gyWin[wi] * gyWin[wi];
+          teU += tgx[ci] * tgx[ci] + tgy[ci] * tgy[ci];
+        }
+      }
+      if (teU >= 0.16 * tEnergy && dotU > 0) {
+        const nccU = dotU / Math.sqrt(peU * teU);
+        if (nccU > ncc) ncc = nccU;
+      }
+    }
+    return ncc;
+  };
+
+  let bestX = x0, bestY = y0, bestSz = sz0;
+  let bestNcc = winScore(bestX, bestY, bestSz);
+
+  if (!(isCanon48 && bestNcc >= 0.88)) {
+    for (let dy = -rPos; dy <= rPos; dy++) {
+      for (let dx = -rPos; dx <= rPos; dx++) {
+        const nx = x0 + dx, ny = y0 + dy;
+        if (nx < 0 || ny < 0 || nx + bestSz > W || ny + bestSz > H) continue;
+        const sc = winScore(nx, ny, bestSz);
+        if (sc > bestNcc + 0.004) { bestNcc = sc; bestX = nx; bestY = ny; }
+      }
+    }
+  }
+
+  if (!(isCanon48 && bestNcc >= 0.85)) {
+    const cx0 = bestX + bestSz * 0.5, cy0 = bestY + bestSz * 0.5;
+    const stepS = maxDs >= 6 ? 2 : 1;
+    for (let szT = minSz; szT <= maxSz; szT += stepS) {
+      const nx = Math.max(0, Math.min(W - szT, Math.round(cx0 - szT * 0.5)));
+      const ny = Math.max(0, Math.min(H - szT, Math.round(cy0 - szT * 0.5)));
+      const sc = winScore(nx, ny, szT);
+      if (sc > bestNcc + 0.004) { bestNcc = sc; bestX = nx; bestY = ny; bestSz = szT; }
+    }
+    const ax = bestX, ay = bestY, asz = bestSz;
+    for (let szT = Math.max(minSz, asz - 2); szT <= Math.min(maxSz, asz + 2); szT++) {
+      const sh = Math.round((asz - szT) * 0.5);
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          const nx = ax + sh + dx, ny = ay + sh + dy;
+          if (nx < 0 || ny < 0 || nx + szT > W || ny + szT > H) continue;
+          const sc = winScore(nx, ny, szT);
+          if (sc > bestNcc + 0.003) { bestNcc = sc; bestX = nx; bestY = ny; bestSz = szT; }
+        }
+      }
+    }
+  }
+
+  const pad = 6;
+  const outSz = bestSz + 2 * pad;
+  const nOut = outSz * outSz;
+  const rgbPatch = extractPaddedRgb(rgba, W, H, bestX - pad, bestY - pad, outSz, outSz);
+  const alphaInit = renderCornerAlphaSdf(outSz, bestSz, 0, 0, 0, pad);
+  const surroundRgb = estimateSmoothSurround(rgbPatch, alphaInit, outSz);
+
+  const { gx: tgxRef, gy: tgyRef } = sobelXY(alphaInit, outSz, outSz);
+  const eb = new Uint8Array(nOut);
+  let ebCount = 0;
+  for (let y = 0; y < outSz; y++) {
+    for (let x = 0; x < outSz; x++) {
+      const i = y * outSz + x;
+      if (tgxRef[i] * tgxRef[i] + tgyRef[i] * tgyRef[i] > 1e-5) {
+        for (let oy = -2; oy <= 2; oy++) {
+          const ny = y + oy;
+          if (ny < 0 || ny >= outSz) continue;
+          for (let ox = -2; ox <= 2; ox++) {
+            const nx = x + ox;
+            if (nx < 0 || nx >= outSz) continue;
+            const ni = ny * outSz + nx;
+            if (!eb[ni]) { eb[ni] = 1; ebCount++; }
+          }
+        }
+      }
+    }
+  }
+
+  const coreIdx = [];
+  const lumaPatch = new Float32Array(nOut);
+  const surrLuma = new Float32Array(nOut);
+  for (let i = 0; i < nOut; i++) {
+    if (alphaInit[i] >= 0.72 * CORNER_ALPHA_PEAK) coreIdx.push(i);
+    const p = i * 3;
+    lumaPatch[i] = 0.2126 * rgbPatch[p] + 0.7152 * rgbPatch[p + 1] + 0.0722 * rgbPatch[p + 2];
+    surrLuma[i] = 0.2126 * surroundRgb[p] + 0.7152 * surroundRgb[p + 1] + 0.0722 * surroundRgb[p + 2];
+  }
+  const pg0 = sobelXY(lumaPatch, outSz, outSz);
+  let eBefore = 1e-8;
+  for (let i = 0; i < nOut; i++) if (eb[i]) eBefore += pg0.gx[i] ** 2 + pg0.gy[i] ** 2;
+
+  const evalObj = (dxF, dyF, szF, sigF) => {
+    const a = renderCornerAlphaSdf(outSz, szF, dxF, dyF, sigF, pad);
+    const { gx: tgx, gy: tgy } = sobelXY(a, outSz, outSz);
+    const cIdx = [];
+    for (let i = 0; i < nOut; i++) if (tgx[i] * tgx[i] + tgy[i] * tgy[i] > 1e-5) cIdx.push(i);
+    const isNat = bestSz === 48 && Math.abs(szF - 48) < 0.02 && Math.abs(dxF) < 0.02 && Math.abs(dyF) < 0.02 && sigF < 0.04;
+    const { rec, wmRgb, aEff } = estimateWmRgbAndInvert(rgbPatch, a, tgx, tgy, cIdx, outSz, isNat, surroundRgb, sigF);
+    const recY = new Float32Array(nOut);
+    for (let i = 0; i < nOut; i++) {
+      const p = i * 3;
+      recY[i] = 0.2126 * rec[p] + 0.7152 * rec[p + 1] + 0.0722 * rec[p + 2];
+    }
+    const rg = sobelXY(recY, outSz, outSz);
+    let eGrad = 0;
+    for (let i = 0; i < nOut; i++) if (eb[i]) eGrad += rg.gx[i] ** 2 + rg.gy[i] ** 2;
+    let eCore = 0;
+    if (coreIdx.length) {
+      const diffs = [];
+      for (let k = 0; k < coreIdx.length; k++) diffs.push(recY[coreIdx[k]] - surrLuma[coreIdx[k]]);
+      const bias = medianOf(diffs);
+      eCore = bias * bias * ebCount * 0.20;
+    }
+    return { e: eGrad + eCore, rec, wmRgb, aEff };
+  };
+
+  let curDx = 0, curDy = 0, curSz = bestSz, curSig = 0;
+  let best = evalObj(curDx, curDy, curSz, curSig);
+
+  if (best.e / eBefore <= 0.10) {
+    best.rec = ycbcrChromaAlphaRefine(rgbPatch, best.rec, best.aEff, best.wmRgb, eb, outSz);
+    return { bx: bestX, by: bestY, bsz: bestSz, dxF: curDx, dyF: curDy, szF: curSz, sigF: curSig, recPad: best.rec, wmRgb: best.wmRgb };
+  }
+
+  const nativeE = best.e;
+  const stages = [
+    { stepXY: 0.35, stepSz: 0.60, sigGrid: [0.0, 0.35, 0.70, 1.10, 1.50] },
+    { stepXY: 0.15, stepSz: 0.25, sigGrid: null },
+  ];
+  for (const st of stages) {
+    for (const cdx of [curDx - st.stepXY, curDx + st.stepXY]) {
+      if (Math.abs(cdx) > 1.4) continue;
+      const r = evalObj(cdx, curDy, curSz, curSig);
+      if (r.e < best.e * 0.990) { best = r; curDx = cdx; }
+    }
+    for (const cdy of [curDy - st.stepXY, curDy + st.stepXY]) {
+      if (Math.abs(cdy) > 1.4) continue;
+      const r = evalObj(curDx, cdy, curSz, curSig);
+      if (r.e < best.e * 0.990) { best = r; curDy = cdy; }
+    }
+    for (const ds of [-st.stepSz, st.stepSz]) {
+      let moved = false;
+      for (let step = 0; step < 6; step++) {
+        const csz = curSz + ds;
+        if (csz < 16 || csz > 176 || Math.abs(csz - bestSz) > Math.max(2.2, bestSz * 0.07)) break;
+        const cdx = curDx - ds * 0.5, cdy = curDy - ds * 0.5;
+        const r = evalObj(cdx, cdy, csz, curSig);
+        if (r.e < best.e * 0.988) { best = r; curSz = csz; curDx = cdx; curDy = cdy; moved = true; }
+        else break;
+      }
+      if (moved) break;
+    }
+    if (st.sigGrid) {
+      for (const csig of st.sigGrid) {
+        if (Math.abs(csig - curSig) < 1e-3) continue;
+        const r = evalObj(curDx, curDy, curSz, csig);
+        if (r.e < best.e * 0.965) { best = r; curSig = csig; }
+      }
+    } else {
+      for (const dsig of [-0.20, 0.20]) {
+        const csig = Math.max(0, Math.min(2.2, curSig + dsig));
+        if (Math.abs(csig - curSig) < 1e-3) continue;
+        const r = evalObj(curDx, curDy, curSz, csig);
+        if (r.e < best.e * 0.985) { best = r; curSig = csig; }
+      }
+    }
+  }
+
+  if (bestSz === 48 && best.e >= nativeE * 0.93) {
+    curDx = 0; curDy = 0; curSz = 48; curSig = 0;
+    best = evalObj(0, 0, 48, 0);
+  }
+
+  best.rec = ycbcrChromaAlphaRefine(rgbPatch, best.rec, best.aEff, best.wmRgb, eb, outSz);
+  return { bx: bestX, by: bestY, bsz: bestSz, dxF: curDx, dyF: curDy, szF: curSz, sigF: curSig, recPad: best.rec, wmRgb: best.wmRgb };
+}
+
+function applyContourRingingDampener(recPatch, alpha, sz, blurSigma, edgeRatio) {
+  if (blurSigma < 0.15 && edgeRatio < 0.16) return { out: recPatch, applied: false };
+  const n = sz * sz;
+  const star = new Uint8Array(n);
+  for (let i = 0; i < n; i++) if (alpha[i] / CORNER_ALPHA_PEAK > 0.05) star[i] = 1;
+
+  const dil1 = new Uint8Array(n);
+  const ero1 = new Uint8Array(n);
+  for (let y = 0; y < sz; y++) {
+    for (let x = 0; x < sz; x++) {
+      const i = y * sz + x;
+      const s = star[i];
+      const u = y > 0 ? star[(y - 1) * sz + x] : 0;
+      const d = y + 1 < sz ? star[(y + 1) * sz + x] : 0;
+      const l = x > 0 ? star[y * sz + x - 1] : 0;
+      const r = x + 1 < sz ? star[y * sz + x + 1] : 0;
+      dil1[i] = (s | u | d | l | r);
+      ero1[i] = (s & u & d & l & r);
+    }
+  }
+  const band = new Uint8Array(n);
+  let bandCnt = 0;
+  for (let i = 0; i < n; i++) if (dil1[i] && !ero1[i]) { band[i] = 1; bandCnt++; }
+  if (!bandCnt) return { out: recPatch, applied: false };
+
+  const recY = new Float32Array(n);
+  const cb = new Float32Array(n), cr = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const p = i * 3;
+    const r = recPatch[p], g = recPatch[p + 1], b = recPatch[p + 2];
+    recY[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+    cb[i] = -0.168736 * r - 0.331264 * g + 0.5 * b;
+    cr[i] = 0.5 * r - 0.418688 * g - 0.081312 * b;
+  }
+  const { gx, gy } = sobelXY(recY, sz, sz);
+  const extGrads = [], bandGrads = [];
+  for (let y = 0; y < sz; y++) {
+    for (let x = 0; x < sz; x++) {
+      const i = y * sz + x;
+      const gm = Math.hypot(gx[i], gy[i]);
+      if (band[i]) bandGrads.push(gm);
+      else if (!dil1[i]) {
+        const u = y > 0 ? dil1[(y - 1) * sz + x] : 0;
+        const d = y + 1 < sz ? dil1[(y + 1) * sz + x] : 0;
+        const l = x > 0 ? dil1[y * sz + x - 1] : 0;
+        const r = x + 1 < sz ? dil1[y * sz + x + 1] : 0;
+        if (!(u | d | l | r)) extGrads.push(gm);
+      }
+    }
+  }
+  const bgGrad = (extGrads.length ? medianOf(extGrads) : 2.0) + 0.8;
+  const bandGrad = medianOf(bandGrads);
+  const excess = bandGrad / bgGrad;
+  if (excess < 1.15 && blurSigma < 0.25 && edgeRatio < 0.22) return { out: recPatch, applied: false };
+
+  const strength = Math.max(0.18, Math.min(0.62, 0.32 * Math.max(0, excess - 0.85) + 0.25 * Math.min(1, blurSigma)));
+  const cStrength = Math.min(0.80, strength * 1.40);
+  const cbS = sepGaussianBlur2d(cb, sz, sz, 1.05, true);
+  const crS = sepGaussianBlur2d(cr, sz, sz, 1.05, true);
+  const inv2s2 = 1.0 / (2.0 * 12.0 * 12.0);
+  const out = new Float32Array(recPatch);
+
+  for (let y = 0; y < sz; y++) {
+    for (let x = 0; x < sz; x++) {
+      const i = y * sz + x;
+      if (!band[i]) continue;
+      const yc = recY[i];
+      let num = 0, den = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = y + dy < 0 ? 0 : (y + dy >= sz ? sz - 1 : y + dy);
+        const wy = dy === 0 ? 1.0 : 0.5;
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx < 0 ? 0 : (x + dx >= sz ? sz - 1 : x + dx);
+          const wx = dx === 0 ? 1.0 : 0.5;
+          const nv = recY[ny * sz + nx];
+          const df = nv - yc;
+          const wt = wx * wy * Math.exp(-df * df * inv2s2);
+          num += wt * nv; den += wt;
+        }
+      }
+      const ym = yc * (1 - strength) + (num / Math.max(den, 1e-6)) * strength;
+      const cbm = cb[i] * (1 - cStrength) + cbS[i] * cStrength;
+      const crm = cr[i] * (1 - cStrength) + crS[i] * cStrength;
+      const p = i * 3;
+      out[p] = Math.max(0, Math.min(255, ym + 1.402 * crm));
+      out[p + 1] = Math.max(0, Math.min(255, ym - 0.344136 * cbm - 0.714136 * crm));
+      out[p + 2] = Math.max(0, Math.min(255, ym + 1.772 * cbm));
+    }
+  }
+  return { out, applied: true };
+}
+
+export function detectAndRemoveCornerMarkInPlace(rgba, W, H) {
+  if (W < 64 || H < 64) return { detected: false, removed: false };
+  const luma = extractLuma(rgba, W, H);
+
+  // Tier 1: Fast canonical Gemini layouts
+  const cands = getCornerCandidates(W, H);
+  let tier1 = null;
+  for (const c of cands) {
+    const sc = scoreCornerIntPatch(luma, W, H, c.x, c.y, c.sz);
+    if (!tier1 || sc.gradNcc > tier1.gradNcc) tier1 = { ...c, ...sc };
+  }
+
+  if (tier1 && tier1.gradNcc >= 0.22) {
+    const bx = tier1.x, by = tier1.y, sz = tier1.sz;
     for (let dy = -2; dy <= 2; dy++) {
       for (let dx = -2; dx <= 2; dx++) {
         if (!dx && !dy) continue;
-        const nx = bx + dx; const ny = by + dy;
-        if (nx < 2 || ny < 2 || nx + sz + 2 > W || ny + sz + 2 > H) continue;
-        const sc = scoreCornerPatch(rgba, W, nx, ny, sz);
-        if (sc.gradNcc > best.gradNcc + 0.02) {
-          best = { ...best, x: nx, y: ny, ...sc };
-        }
+        const nx = bx + dx, ny = by + dy;
+        if (nx < 0 || ny < 0 || nx + sz > W || ny + sz > H) continue;
+        const sc = scoreCornerIntPatch(luma, W, H, nx, ny, sz);
+        if (sc.gradNcc > tier1.gradNcc + 0.015) tier1 = { ...tier1, x: nx, y: ny, ...sc };
       }
     }
   }
 
-  const minNcc = best.isPri ? 0.34 : 0.48;
-  if (best.gradNcc < minNcc || (CORNER_WM_WHITE - best.bgMean) < 8 || best.gEst < 0.50 || best.gEst > 2.15) {
-    return { detected: false, removed: false, grad_ncc_before: Math.round(best.gradNcc * 10000) / 10000 };
-  }
-
-  const gain = (best.gEst >= 0.85 && best.gEst <= 1.15) ? 1.0 : Math.max(0.55, Math.min(2.0, best.gEst));
-  const tpl = getCornerTemplate(best.sz);
-  const { alpha, tgx, tgy, tEnergy, contourIdx, pw } = tpl;
-
-  // Test reverse alpha on padded local patch first (Gate 3 physics proof)
-  const recRgb = new Uint8ClampedArray(best.sz * best.sz * 3);
-  const recPadLuma = new Float32Array(pw * pw);
-
-  for (let py = 0; py < pw; py++) {
-    const sy = best.y - 2 + py;
-    const rowOff = sy * W;
-    for (let px = 0; px < pw; px++) {
-      const sx = best.x - 2 + px;
-      const p = (rowOff + sx) * 4;
-      let r = rgba[p], g = rgba[p + 1], b = rgba[p + 2];
-      if (py >= 2 && py < pw - 2 && px >= 2 && px < pw - 2) {
-        const ly = py - 2; const lx = px - 2;
-        const a = Math.min(CORNER_WM_MAX_ALPHA, alpha[ly * best.sz + lx] * gain);
-        if (a > 0) {
-          const inv = 1 / Math.max(1 - CORNER_WM_MAX_ALPHA, 1 - a);
-          r = Math.max(0, Math.min(255, Math.round((r - a * CORNER_WM_WHITE) * inv)));
-          g = Math.max(0, Math.min(255, Math.round((g - a * CORNER_WM_WHITE) * inv)));
-          b = Math.max(0, Math.min(255, Math.round((b - a * CORNER_WM_WHITE) * inv)));
-        }
-        const q = (ly * best.sz + lx) * 3;
-        recRgb[q] = r; recRgb[q + 1] = g; recRgb[q + 2] = b;
-      }
-      recPadLuma[py * pw + px] = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const verifyQueue = [];
+  let tier1Strong = false;
+  if (tier1) {
+    const minT1 = tier1.isPri ? 0.34 : 0.44;
+    if (tier1.gradNcc >= minT1 && tier1.dLuma > 1.2) {
+      verifyQueue.push({ x: tier1.x, y: tier1.y, sz: tier1.sz, tag: tier1.tag, isCanon: tier1.isPri });
+      if (tier1.gradNcc >= 0.55 && quadSymmetryOk(tier1.qNccs, tier1.qBgs, false)) tier1Strong = true;
     }
   }
 
-  const { gx: rgx, gy: rgy } = sobelXY(recPadLuma, pw, pw);
-  let dotAfter = 0;
-  let pEnergyAfter = 1e-8;
-  for (let k = 0; k < contourIdx.length; k++) {
-    const idx = contourIdx[k];
-    dotAfter += rgx[idx] * tgx[idx] + rgy[idx] * tgy[idx];
-    pEnergyAfter += rgx[idx] * rgx[idx] + rgy[idx] * rgy[idx];
+  // Tier 2: Wide bottom-right ROI pyramid multi-scale scan
+  if (!tier1Strong) {
+    const peaks = scanCornerRoiMultiscale(luma, W, H, 4);
+    for (const pk of peaks) {
+      if (verifyQueue.length && Math.hypot(pk.x - verifyQueue[0].x, pk.y - verifyQueue[0].y) < 6 && Math.abs(pk.sz - verifyQueue[0].sz) <= 4) {
+        continue;
+      }
+      verifyQueue.push({ x: pk.x, y: pk.y, sz: pk.sz, tag: pk.tag, isCanon: false });
+    }
   }
-  const effEnergyAfter = Math.max(pEnergyAfter, 0.10 * best.pEnergy);
-  const gradNccAfter = dotAfter / Math.sqrt(effEnergyAfter * tEnergy);
-  const edgeRatio = pEnergyAfter / best.pEnergy;
 
-  const verified = (best.gradNcc - gradNccAfter) >= 0.24 && Math.abs(gradNccAfter) <= 0.30 && edgeRatio <= 0.85;
-  if (!verified) {
+  let bestRejectedNcc = tier1 ? tier1.gradNcc : 0;
+
+  for (let qi = 0; qi < Math.min(4, verifyQueue.length); qi++) {
+    const cand = verifyQueue[qi];
+    const isCanon48 = cand.isCanon && cand.sz === 48;
+    if (!cand.isCanon) {
+      const pre = scoreCornerIntPatch(luma, W, H, cand.x, cand.y, cand.sz);
+      if (pre.gradNcc < 0.26 || pre.dLuma < 1.2) {
+        if (pre.gradNcc > bestRejectedNcc) bestRejectedNcc = pre.gradNcc;
+        continue;
+      }
+    }
+
+    const ref = refineCornerContinuousParams(rgba, luma, W, H, cand.x, cand.y, cand.sz, isCanon48);
+    const { bx, by, bsz, dxF, dyF, szF, sigF, recPad, wmRgb } = ref;
+    const pad = 6;
+    const outSz = bsz + 2 * pad;
+    const nOut = outSz * outSz;
+
+    const alphaRef = renderCornerAlphaSdf(outSz, szF, dxF, dyF, sigF, pad);
+    const { gx: tgx, gy: tgy } = sobelXY(alphaRef, outSz, outSz);
+    const contourIdx = [];
+    let tEnergy = 1e-8;
+    for (let i = 0; i < nOut; i++) {
+      const m2 = tgx[i] * tgx[i] + tgy[i] * tgy[i];
+      if (m2 > 1e-5) { contourIdx.push(i); tEnergy += m2; }
+    }
+
+    const rgbBeforePad = extractPaddedRgb(rgba, W, H, bx - pad, by - pad, outSz, outSz);
+    const lumaBeforePad = new Float32Array(nOut);
+    let maxLumaBefore = 0;
+    for (let i = 0; i < nOut; i++) {
+      const p = i * 3;
+      const Y = 0.2126 * rgbBeforePad[p] + 0.7152 * rgbBeforePad[p + 1] + 0.0722 * rgbBeforePad[p + 2];
+      lumaBeforePad[i] = Y;
+      if (Y > maxLumaBefore) maxLumaBefore = Y;
+    }
+    const { gx: pgx, gy: pgy } = sobelXY(lumaBeforePad, outSz, outSz);
+
+    let evalIdx = contourIdx;
+    let tEnEval = tEnergy;
+    if (maxLumaBefore >= 252.5) {
+      const unclip = [];
+      let teU = 0;
+      for (let k = 0; k < contourIdx.length; k++) {
+        const idx = contourIdx[k];
+        if (lumaBeforePad[idx] < 252.0) {
+          unclip.push(idx);
+          teU += tgx[idx] * tgx[idx] + tgy[idx] * tgy[idx];
+        }
+      }
+      if (teU >= 0.16 * tEnergy) { evalIdx = unclip; tEnEval = teU + 1e-8; }
+    }
+
+    let dotBefore = 0, pEnergyBefore = 1e-8;
+    for (let k = 0; k < evalIdx.length; k++) {
+      const idx = evalIdx[k];
+      dotBefore += pgx[idx] * tgx[idx] + pgy[idx] * tgy[idx];
+      pEnergyBefore += pgx[idx] * pgx[idx] + pgy[idx] * pgy[idx];
+    }
+    const gradNccBefore = dotBefore / Math.sqrt(pEnergyBefore * tEnEval);
+    const deltaLuma = dotBefore / tEnEval;
+    if (gradNccBefore > bestRejectedNcc) bestRejectedNcc = gradNccBefore;
+
+    // 4-Quadrant symmetry & step consistency check
+    const midX = pad + dxF + szF * 0.5, midY = pad + dyF + szF * 0.5;
+    const qDots = [0, 0, 0, 0], qPes = [1e-8, 1e-8, 1e-8, 1e-8], qTes = [1e-8, 1e-8, 1e-8, 1e-8];
+    const qVals = [[], [], [], []];
+    for (let k = 0; k < evalIdx.length; k++) {
+      const idx = evalIdx[k];
+      const py = (idx / outSz) | 0, px = idx - py * outSz;
+      const q = (py >= midY ? 2 : 0) + (px >= midX ? 1 : 0);
+      qDots[q] += pgx[idx] * tgx[idx] + pgy[idx] * tgy[idx];
+      qPes[q] += pgx[idx] * pgx[idx] + pgy[idx] * pgy[idx];
+      qTes[q] += tgx[idx] * tgx[idx] + tgy[idx] * tgy[idx];
+      qVals[q].push(lumaBeforePad[idx]);
+    }
+    const qNccs = [0, 0, 0, 0], qBgs = [255, 255, 255, 255], qDeltas = [0, 0, 0, 0];
+    for (let q = 0; q < 4; q++) {
+      if (qVals[q].length) {
+        qNccs[q] = qDots[q] / Math.sqrt(qPes[q] * qTes[q]);
+        qBgs[q] = medianOf(qVals[q]);
+        qDeltas[q] = qDots[q] / qTes[q];
+      }
+    }
+
+    let minNcc = cand.isCanon ? 0.34 : 0.48;
+    if (deltaLuma < 8.0) minNcc = Math.max(minNcc, 0.54);
+    if (gradNccBefore < minNcc || deltaLuma < 1.8) continue;
+    if (!quadSymmetryOk(qNccs, qBgs, !cand.isCanon)) continue;
+
+    const actDeltas = [];
+    for (let q = 0; q < 4; q++) if (qBgs[q] < 236.0) actDeltas.push(qDeltas[q]);
+    if (actDeltas.length >= 3) {
+      const dMed = medianOf(actDeltas.slice());
+      const dMax = Math.max(...actDeltas);
+      if (dMed <= 0.5 || dMax > 3.6 * Math.max(dMed, 4.0)) continue;
+    }
+
+    const bgVals = [];
+    for (let i = 0; i < nOut; i++) if (alphaRef[i] < 0.005) bgVals.push(lumaBeforePad[i]);
+    const bgLuma = medianOf(bgVals);
+    const wLuma = 0.2126 * wmRgb[0] + 0.7152 * wmRgb[1] + 0.0722 * wmRgb[2];
+    if (wLuma < 110.0 || wLuma > 385.0) continue;
+    if (bgLuma < 248.0 && wLuma <= bgLuma + 1.5) continue;
+    if (deltaLuma > Math.max(60.0, 260.0 - bgLuma) * 2.4) continue;
+
+    // Gate 3: Physical contour cancellation proof AFTER reverse alpha
+    const recLumaPad = new Float32Array(nOut);
+    for (let i = 0; i < nOut; i++) {
+      const p = i * 3;
+      recLumaPad[i] = 0.2126 * recPad[p] + 0.7152 * recPad[p + 1] + 0.0722 * recPad[p + 2];
+    }
+    const { gx: rgx, gy: rgy } = sobelXY(recLumaPad, outSz, outSz);
+    let dotAfter = 0, pEnergyAfter = 1e-8;
+    for (let k = 0; k < evalIdx.length; k++) {
+      const idx = evalIdx[k];
+      dotAfter += rgx[idx] * tgx[idx] + rgy[idx] * tgy[idx];
+      pEnergyAfter += rgx[idx] * rgx[idx] + rgy[idx] * rgy[idx];
+    }
+    let gradNccAfter = dotAfter / Math.sqrt(Math.max(pEnergyAfter, 0.10 * pEnergyBefore) * tEnEval);
+    let edgeRatio = pEnergyAfter / pEnergyBefore;
+
+    const minDrop = cand.isCanon ? 0.24 : 0.34;
+    const maxEr = cand.isCanon ? 0.85 : 0.72;
+    const maxAfterNcc = cand.isCanon ? 0.30 : 0.24;
+    if (!((gradNccBefore - gradNccAfter) >= minDrop && Math.abs(gradNccAfter) <= maxAfterNcc && edgeRatio <= maxEr)) {
+      continue;
+    }
+
+    const damp = applyContourRingingDampener(recPad, alphaRef, outSz, sigF, edgeRatio);
+    const recFinalPad = damp.out;
+    if (damp.applied) {
+      const finalY = new Float32Array(nOut);
+      for (let i = 0; i < nOut; i++) {
+        const p = i * 3;
+        finalY[i] = 0.2126 * recFinalPad[p] + 0.7152 * recFinalPad[p + 1] + 0.0722 * recFinalPad[p + 2];
+      }
+      const { gx: fgx, gy: fgy } = sobelXY(finalY, outSz, outSz);
+      let df = 0, pef = 1e-8;
+      for (let k = 0; k < evalIdx.length; k++) {
+        const idx = evalIdx[k];
+        df += fgx[idx] * tgx[idx] + fgy[idx] * tgy[idx];
+        pef += fgx[idx] * fgx[idx] + fgy[idx] * fgy[idx];
+      }
+      gradNccAfter = df / Math.sqrt(Math.max(pef, 0.10 * pEnergyBefore) * tEnEval);
+      edgeRatio = pef / pEnergyBefore;
+    }
+
+    // Strict write mask: ONLY star pixels (+1px contour band if dampener ran) are modified; alpha untouched!
+    const writeMask = new Uint8Array(nOut);
+    for (let i = 0; i < nOut; i++) if (alphaRef[i] / CORNER_ALPHA_PEAK > 0.008) writeMask[i] = 1;
+    if (damp.applied) {
+      const starM = new Uint8Array(nOut);
+      for (let i = 0; i < nOut; i++) if (alphaRef[i] / CORNER_ALPHA_PEAK > 0.05) starM[i] = 1;
+      for (let y = 0; y < outSz; y++) {
+        for (let x = 0; x < outSz; x++) {
+          const i = y * outSz + x;
+          if (
+            (y > 0 && starM[(y - 1) * outSz + x]) ||
+            (y + 1 < outSz && starM[(y + 1) * outSz + x]) ||
+            (x > 0 && starM[y * outSz + x - 1]) ||
+            (x + 1 < outSz && starM[y * outSz + x + 1])
+          ) {
+            writeMask[i] = 1;
+          }
+        }
+      }
+    }
+
+    const py0 = by - pad, px0 = bx - pad;
+    for (let sy = 0; sy < outSz; sy++) {
+      const iy = py0 + sy;
+      if (iy < 0 || iy >= H) continue;
+      const dstRow = iy * W;
+      const srcRow = sy * outSz;
+      for (let sx = 0; sx < outSz; sx++) {
+        const ix = px0 + sx;
+        if (ix < 0 || ix >= W) continue;
+        const si = srcRow + sx;
+        if (!writeMask[si]) continue;
+        const dp = (dstRow + ix) * 4;
+        const sp = si * 3;
+        rgba[dp] = Math.max(0, Math.min(255, Math.round(recFinalPad[sp])));
+        rgba[dp + 1] = Math.max(0, Math.min(255, Math.round(recFinalPad[sp + 1])));
+        rgba[dp + 2] = Math.max(0, Math.min(255, Math.round(recFinalPad[sp + 2])));
+      }
+    }
+
     return {
-      detected: false,
-      removed: false,
-      grad_ncc_before: Math.round(best.gradNcc * 10000) / 10000,
+      detected: true,
+      removed: true,
+      bbox: [Math.round(bx + dxF), Math.round(by + dyF), Math.round(szF), Math.round(szF)],
+      gain: Math.round((wLuma / CORNER_WM_WHITE) * 10000) / 10000,
+      grad_ncc_before: Math.round(gradNccBefore * 10000) / 10000,
       grad_ncc_after: Math.round(gradNccAfter * 10000) / 10000,
       edge_ratio_after: Math.round(edgeRatio * 10000) / 10000,
+      layout_tag: cand.tag,
+      subpixel_dx: Math.round(dxF * 1000) / 1000,
+      subpixel_dy: Math.round(dyF * 1000) / 1000,
+      star_size_f: Math.round(szF * 100) / 100,
+      blur_sigma: Math.round(sigF * 1000) / 1000,
+      wm_rgb: wmRgb.map(v => Math.round(v * 100) / 100),
     };
   }
 
-  // Commit cleaned RGB pixels in-place (Alpha channel untouched)
-  for (let ly = 0; ly < best.sz; ly++) {
-    const rowOff = (best.y + ly) * W;
-    for (let lx = 0; lx < best.sz; lx++) {
-      const p = (rowOff + best.x + lx) * 4;
-      const q = (ly * best.sz + lx) * 3;
-      rgba[p] = recRgb[q];
-      rgba[p + 1] = recRgb[q + 1];
-      rgba[p + 2] = recRgb[q + 2];
-    }
-  }
-
-  return {
-    detected: true,
-    removed: true,
-    bbox: [best.x, best.y, best.sz, best.sz],
-    gain: Math.round(gain * 10000) / 10000,
-    grad_ncc_before: Math.round(best.gradNcc * 10000) / 10000,
-    grad_ncc_after: Math.round(gradNccAfter * 10000) / 10000,
-    edge_ratio_after: Math.round(edgeRatio * 10000) / 10000,
-    layout_tag: best.tag,
-  };
+  return { detected: false, removed: false, grad_ncc_before: Math.round(bestRejectedNcc * 10000) / 10000 };
 }
 
 export async function processImageBuffer(raw, filename, mimeType, presetKey = 'balanced', options = {}) {

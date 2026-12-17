@@ -1,6 +1,6 @@
-import { inspectBrowserFile, processBrowserFile } from './engine.js?v=4';
-import { TRANSLATIONS } from './i18n.js?v=4';
-import { buildZipBlob } from './zip.js?v=4';
+import { inspectBrowserFile, processBrowserFile } from './engine.js?v=5';
+import { TRANSLATIONS } from './i18n.js?v=5';
+import { buildZipBlob } from './zip.js?v=5';
 
 const isDesktop = () => Boolean(window.pywebview && window.pywebview.api);
 const webSessionId = 's_' + Math.random().toString(36).slice(2, 10);
@@ -19,7 +19,7 @@ function getWorker() {
   if (!canUseWorker()) return null;
   if (!workerInstance) {
     try {
-      workerInstance = new Worker('./worker.js?v=4', { type: 'module' });
+      workerInstance = new Worker('./worker.js?v=5', { type: 'module' });
       workerInstance.onmessage = (e) => {
         const { id, ok, outputBuffer, outputMime, report, error } = e.data;
         const job = workerPending.get(id);
@@ -869,7 +869,10 @@ document.getElementById('runBtn').addEventListener('click', async () => {
   const total = state.items.length;
   for (let i = 0; i < total; i++) {
     const it = state.items[i];
-    if (!it.file || it.error) { it.working = false; continue; }
+    if (!it.file || it.error || (it.report && it.report.passed && it.report.preset_key === state.preset)) {
+      it.working = false;
+      continue;
+    }
     setProgress(true, t('progressLabel', i + 1, total, it.file.name), Math.round((i / total) * 100));
     try {
       const { outputBlob, report } = await processInBrowserOptimized(it.file, state.preset);

@@ -77,10 +77,13 @@ def analyze_image_profile(
     luma = _extract_luma(arr)
     h, w = luma.shape
 
-    texture_energy, flat_mask, _ = compute_texture_and_flat_masks(luma, use_scipy=caps.has_scipy)
+    texture_energy, flat_mask, _ = compute_texture_and_flat_masks(
+        luma, use_scipy=caps.has_scipy, use_opencv=caps.has_opencv
+    )
     flat_ratio = float(np.mean(flat_mask))
-    texture_median = float(np.median(texture_energy))
-    texture_p90 = float(np.percentile(texture_energy, 90.0))
+    tex_sample = texture_energy[::2, ::2]
+    texture_median = float(np.median(tex_sample))
+    texture_p90 = float(np.percentile(tex_sample, 90.0))
 
     gx = np.zeros_like(luma)
     gy = np.zeros_like(luma)
@@ -88,7 +91,8 @@ def analyze_image_profile(
     gy[1:-1, :] = 0.5 * (luma[2:, :] - luma[:-2, :])
     grad = np.sqrt(gx * gx + gy * gy)
     edge_ratio = float(np.mean(grad > 12.0))
-    dynamic_range = float(np.percentile(luma, 99.0) - np.percentile(luma, 1.0))
+    luma_sample = luma[::2, ::2]
+    dynamic_range = float(np.percentile(luma_sample, 99.0) - np.percentile(luma_sample, 1.0))
 
     if flat_ratio >= 0.72 or texture_p90 < 1.8:
         content_class = "smooth_gradient"
@@ -101,7 +105,7 @@ def analyze_image_profile(
     # Heavy Gaussian smoothing guarantees zero visible seams between flat and textured regions (Q4)
     norm_tex = np.clip((texture_energy - 1.10) / 5.5, 0.0, 1.0)
     raw_activity = np.tanh(1.6 * norm_tex).astype(np.float32)
-    activity_map = gaussian_blur_2d(raw_activity, sigma=4.0, use_scipy=caps.has_scipy)
+    activity_map = gaussian_blur_2d(raw_activity, sigma=4.0, use_scipy=caps.has_scipy, use_opencv=caps.has_opencv)
     activity_map = np.clip(activity_map, 0.0, 1.0)
 
     profile = ImageContentProfile(
@@ -206,7 +210,6 @@ def _build_smooth_warp_field(
     """Construct zero-boundary, edge-guarded continuous sub-pixel displacement field (Q4: zero dark borders/seams/edge shift)."""
     ys = np.linspace(0.0, 1.0, h, dtype=np.float32)
     xs = np.linspace(0.0, 1.0, w, dtype=np.float32)
-    grid_y, grid_x = np.meshgrid(ys, xs, indexing="ij")
 
     # Smooth boundary taper goes strictly to 0 at all 4 image edges
     win_y = np.sin(np.pi * ys)
@@ -220,7 +223,7 @@ def _build_smooth_warp_field(
     gy[1:-1, :] = 0.5 * (luma[2:, :] - luma[:-2, :])
     grad = np.sqrt(gx * gx + gy * gy)
     edge_guard = (1.0 / (1.0 + (grad / 10.0) ** 2)).astype(np.float32)
-    edge_guard = gaussian_blur_2d(edge_guard, sigma=2.0, use_scipy=caps.has_scipy)
+    edge_guard = gaussian_blur_2d(edge_guard, sigma=2.0, use_scipy=caps.has_scipy, use_opencv=caps.has_opencv)
 
     dx = np.zeros((h, w), dtype=np.float32)
     dy = np.zeros((h, w), dtype=np.float32)
@@ -233,8 +236,13 @@ def _build_smooth_warp_field(
         ph_x = float(rng.uniform(0.0, 2.0 * np.pi))
         ph_y = float(rng.uniform(0.0, 2.0 * np.pi))
         weight = float(rng.uniform(0.5, 1.0)) / n_modes
-        dx += weight * np.sin(2.0 * np.pi * (fx * grid_x + fy * grid_y) + ph_x)
-        dy += weight * np.cos(2.0 * np.pi * (fy * grid_x - fx * grid_y) + ph_y)
+        # Separable trig identities: sin(a+b), cos(a-b) as outer products (same field, O(W+H) trig calls)
+        ax = (2.0 * np.pi * fx * xs + ph_x).astype(np.float32)
+        by = (2.0 * np.pi * fy * ys).astype(np.float32)
+        dx += weight * (np.outer(np.cos(by), np.sin(ax)) + np.outer(np.sin(by), np.cos(ax)))
+        cx = (2.0 * np.pi * fy * xs + ph_y).astype(np.float32)
+        dy_b = (2.0 * np.pi * fx * ys).astype(np.float32)
+        dy += weight * (np.outer(np.cos(dy_b), np.cos(cx)) + np.outer(np.sin(dy_b), np.sin(cx)))
 
     # Normalize field RMS to 1.0 before applying amp_px
     mag = float(np.sqrt(np.mean(dx * dx + dy * dy)) + 1e-6)
