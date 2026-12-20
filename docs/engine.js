@@ -2178,7 +2178,7 @@ function extractPaddedLuma(luma, W, H, x0, y0, bw, bh) {
   return out;
 }
 
-function extractPaddedRgb(rgba, W, H, x0, y0, bw, bh) {
+function extractPaddedRgb(rgba, W, H, x0, y0, bw, bh, premul = false) {
   const out = new Float32Array(bw * bh * 3);
   for (let y = 0; y < bh; y++) {
     const sy = y0 + y < 0 ? 0 : (y0 + y >= H ? H - 1 : y0 + y);
@@ -2188,9 +2188,16 @@ function extractPaddedRgb(rgba, W, H, x0, y0, bw, bh) {
       const sx = x0 + x < 0 ? 0 : (x0 + x >= W ? W - 1 : x0 + x);
       const sp = (sRow + sx) * 4;
       const dp = (dRow + x) * 3;
-      out[dp] = rgba[sp];
-      out[dp + 1] = rgba[sp + 1];
-      out[dp + 2] = rgba[sp + 2];
+      if (premul) {
+        const af = rgba[sp + 3] / 255.0;
+        out[dp] = rgba[sp] * af;
+        out[dp + 1] = rgba[sp + 1] * af;
+        out[dp + 2] = rgba[sp + 2] * af;
+      } else {
+        out[dp] = rgba[sp];
+        out[dp + 1] = rgba[sp + 1];
+        out[dp + 2] = rgba[sp + 2];
+      }
     }
   }
   return out;
@@ -2201,8 +2208,11 @@ function getCornerCandidates(w, h) {
     [48, 96, 96, '2k_48_m96', true],
     [48, 32, 32, '1k_48_m32', true],
     [96, 64, 64, 'lg_96_m64', true],
-    [96, 96, 96, '4k_96_m96', true],
     [96, 192, 192, '4k_96_m192', true],
+    [96, 96, 96, '4k_96_m96', true],
+    [96, 128, 128, '4k_96_m128', true],
+    [192, 128, 128, 'uhd_192_m128', true],
+    [192, 384, 384, 'uhd_192_m384', true],
     [128, 96, 96, 'xl_128_m96', false],
     [64, 48, 48, 'std_64_m48', false],
     [64, 64, 64, 'std_64_m64', false],
@@ -2211,14 +2221,20 @@ function getCornerCandidates(w, h) {
     [24, 48, 48, 'half2k_24_m48', false],
   ];
   const s2k = Math.sqrt((w * h) / (2720 * 1530));
-  const sz2k = Math.round(48 * s2k);
-  const mr2k = Math.round(96 * s2k);
-  if (sz2k >= 18 && sz2k <= 160) raw.push([sz2k, mr2k, mr2k, `prop2k_${sz2k}_m${mr2k}`, false]);
+  const sz2k = Math.round(48 * s2k), mr2k = Math.round(96 * s2k);
+  if (sz2k >= 18 && sz2k <= 220) raw.push([sz2k, mr2k, mr2k, `prop2k_${sz2k}_m${mr2k}`, false]);
+
+  const s4k = Math.sqrt((w * h) / (2752 * 1536));
+  const sz4k = Math.round(96 * s4k), mr4k = Math.round(192 * s4k);
+  if (sz4k >= 24 && sz4k <= 240) raw.push([sz4k, mr4k, mr4k, `prop4k_${sz4k}_m${mr4k}`, false]);
 
   const s1k = Math.min(w, h) / 1024;
-  const sz1k = Math.round(48 * s1k);
-  const mr1k = Math.round(32 * s1k);
-  if (sz1k >= 18 && sz1k <= 160) raw.push([sz1k, mr1k, mr1k, `prop1k_${sz1k}_m${mr1k}`, false]);
+  const sz1k = Math.round(48 * s1k), mr1k = Math.round(32 * s1k);
+  if (sz1k >= 18 && sz1k <= 220) raw.push([sz1k, mr1k, mr1k, `prop1k_${sz1k}_m${mr1k}`, false]);
+
+  const slg = Math.min(w, h) / 2048;
+  const szlg = Math.round(96 * slg), mrlg = Math.round(64 * slg);
+  if (szlg >= 24 && szlg <= 240) raw.push([szlg, mrlg, mrlg, `proplg_${szlg}_m${mrlg}`, false]);
 
   const out = [];
   const seen = new Set();
@@ -2230,8 +2246,7 @@ function getCornerCandidates(w, h) {
   for (const [sz, mr, mb, tag, isPri] of raw) {
     addCand(sz, w - mr - sz, h - mb - sz, tag, isPri);
   }
-  // Also check canonical sizes on bottom-left, top-right, and top-left corners
-  for (const [sz, m1, m2, btag] of [[48, 96, 96, '2k_48_m96'], [48, 32, 32, '1k_48_m32'], [96, 64, 64, 'lg_96_m64'], [96, 96, 96, '4k_96_m96']]) {
+  for (const [sz, m1, m2, btag] of [[48, 96, 96, '2k_48_m96'], [48, 32, 32, '1k_48_m32'], [96, 64, 64, 'lg_96_m64'], [96, 192, 192, '4k_96_m192'], [96, 96, 96, '4k_96_m96']]) {
     addCand(sz, m1, h - m2 - sz, `bl_${btag}`, false);
     addCand(sz, w - m1 - sz, m2, `tr_${btag}`, false);
     addCand(sz, m1, m2, `tl_${btag}`, false);
@@ -2245,16 +2260,27 @@ function scoreCornerIntPatch(luma, W, H, x, y, sz) {
   const padLuma = extractPaddedLuma(luma, W, H, x - 2, y - 2, pw, pw);
   const { gx: pgx, gy: pgy } = sobelXY(padLuma, pw, pw);
 
-  let dot = 0, pEnergy = 1e-8, maxVal = 0;
+  let dot = 0, pEnergy = 1e-8, rDot = 0, rPe = 1e-8, maxVal = 0;
   for (let i = 0; i < padLuma.length; i++) if (padLuma[i] > maxVal) maxVal = padLuma[i];
 
   for (let k = 0; k < contourIdx.length; k++) {
     const idx = contourIdx[k];
-    dot += pgx[idx] * tgx[idx] + pgy[idx] * tgy[idx];
-    pEnergy += pgx[idx] * pgx[idx] + pgy[idx] * pgy[idx];
+    const gx = pgx[idx], gy = pgy[idx];
+    dot += gx * tgx[idx] + gy * tgy[idx];
+    pEnergy += gx * gx + gy * gy;
+    const mag = Math.hypot(gx, gy) + 1e-6;
+    const sc = mag > 26.0 ? (26.0 / mag) : 1.0;
+    const rx = gx * sc, ry = gy * sc;
+    rDot += rx * tgx[idx] + ry * tgy[idx];
+    rPe += rx * rx + ry * ry;
   }
   let gradNcc = dot / Math.sqrt(pEnergy * tEnergy);
   let dLuma = dot / tEnergy;
+  const robNcc = rDot / Math.sqrt(rPe * tEnergy);
+  if (robNcc > gradNcc && rDot > 0) {
+    gradNcc = robNcc;
+    dLuma = Math.max(dLuma, rDot / tEnergy);
+  }
 
   if (maxVal >= 252.5) {
     let dotU = 0, peU = 1e-8, teU = 0;
@@ -2372,7 +2398,7 @@ function scanCornerFullImageMultiscale(luma, W, H, maxPeaks = 8) {
   const p4 = buildPyrLevel(d4.data, d4.w, d4.h);
   const p8 = minDim >= 1200 ? (() => { const d8 = downsample2xPlane(d4.data, d4.w, d4.h); return buildPyrLevel(d8.data, d8.w, d8.h); })() : null;
 
-  const scales = [22, 26, 28, 32, 36, 42, 48, 56, 64, 74, 86, 96, 112, 128, 144, 164, 192, 224];
+  const scales = [22, 26, 28, 32, 36, 42, 48, 56, 64, 74, 86, 96, 112, 128, 144, 164, 192, 224, 256];
   const rawPeaks = [];
 
   for (const sz of scales) {
@@ -2640,24 +2666,66 @@ function estimateWmRgbAndInvert(rgbPatch, alpha, tgx, tgy, contourIdx, sz, isNat
   }
 
   const rec = new Float32Array(n * 3);
-  for (let i = 0; i < n; i++) {
-    const a = aEff[i], inv = inv1ma[i], p = i * 3;
-    for (let c = 0; c < 3; c++) {
-      const pc = rgbPatch[p + c];
-      let rc = (pc - a * wFinal[c]) * inv;
-      if (pc >= 246.0 && a > 0.005) {
-        const sc = surroundRgb[p + c];
-        const satW = Math.min(1, (pc - 246.0) / 8.5);
-        const surrSat = Math.max(0, Math.min(1, (sc - 242.0) / 12.0));
-        const guardFloor = Math.min(pc, sc) - 1.0;
-        const hi = Math.max(rc, guardFloor);
-        rc = rc * (1 - satW * surrSat) + hi * (satW * surrSat);
-        if (pc >= 253.5 && a > 0.04 && sc < 252.0) {
-          const clipMix = Math.min(1, (pc - 252.5) / 2.5) * 0.72;
-          rc = rc * (1 - clipMix) + Math.max(rc, sc) * clipMix;
+  const applyRec = (wVec, dst) => {
+    for (let i = 0; i < n; i++) {
+      const a = aEff[i], inv = inv1ma[i], p = i * 3;
+      for (let c = 0; c < 3; c++) {
+        const pc = rgbPatch[p + c];
+        let rc = (pc - a * wVec[c]) * inv;
+        if (pc >= 246.0 && a > 0.005) {
+          const sc = surroundRgb[p + c];
+          const satW = Math.min(1, (pc - 246.0) / 8.5);
+          const surrSat = Math.max(0, Math.min(1, (sc - 242.0) / 12.0));
+          const guardFloor = Math.min(pc, sc) - 1.0;
+          const hi = Math.max(rc, guardFloor);
+          rc = rc * (1 - satW * surrSat) + hi * (satW * surrSat);
+          if (pc >= 253.5 && a > 0.04 && sc < 252.0) {
+            const clipMix = Math.min(1, (pc - 252.5) / 2.5) * 0.72;
+            rc = rc * (1 - clipMix) + Math.max(rc, sc) * clipMix;
+          }
         }
+        dst[p + c] = rc < 0 ? 0 : (rc > 255 ? 255 : rc);
       }
-      rec[p + c] = rc < 0 ? 0 : (rc > 255 ? 255 : rc);
+    }
+  };
+  applyRec(wFinal, rec);
+
+  // Canonical neutral-white anchor guard (prevents dark nearby borders from overshooting wFinal > 252.2)
+  const maxDevW = Math.max(Math.abs(wFinal[0] - CORNER_WM_WHITE), Math.abs(wFinal[1] - CORNER_WM_WHITE), Math.abs(wFinal[2] - CORNER_WM_WHITE));
+  if (maxDevW > 10.0) {
+    const recC = new Float32Array(n * 3);
+    applyRec([CORNER_WM_WHITE, CORNER_WM_WHITE, CORNER_WM_WHITE], recC);
+    const yFit = new Float32Array(n), yCan = new Float32Array(n);
+    const cmEval = [];
+    let tEnC = 1e-8;
+    for (let i = 0; i < n; i++) {
+      const p = i * 3;
+      yFit[i] = 0.2126 * rec[p] + 0.7152 * rec[p + 1] + 0.0722 * rec[p + 2];
+      yCan[i] = 0.2126 * recC[p] + 0.7152 * recC[p + 1] + 0.0722 * recC[p + 2];
+    }
+    for (let k = 0; k < contourIdx.length; k++) {
+      const idx = contourIdx[k], p = idx * 3;
+      const yO = 0.2126 * rgbPatch[p] + 0.7152 * rgbPatch[p + 1] + 0.0722 * rgbPatch[p + 2];
+      if (yO < 252.0) { cmEval.push(idx); tEnC += tgx[idx] * tgx[idx] + tgy[idx] * tgy[idx]; }
+    }
+    if (cmEval.length >= 16) {
+      const gf = sobelXY(yFit, sz, sz), gc = sobelXY(yCan, sz, sz);
+      let eFit = 1e-8, dFit = 0, eCan = 1e-8, dCan = 0;
+      for (let k = 0; k < cmEval.length; k++) {
+        const idx = cmEval[k];
+        const mf = Math.hypot(gf.gx[idx], gf.gy[idx]) + 1e-6, sf = mf > 26.0 ? 26.0 / mf : 1.0;
+        const fx = gf.gx[idx] * sf, fy = gf.gy[idx] * sf;
+        eFit += fx * fx + fy * fy; dFit += fx * tgx[idx] + fy * tgy[idx];
+        const mc = Math.hypot(gc.gx[idx], gc.gy[idx]) + 1e-6, sc = mc > 26.0 ? 26.0 / mc : 1.0;
+        const cx = gc.gx[idx] * sc, cy = gc.gy[idx] * sc;
+        eCan += cx * cx + cy * cy; dCan += cx * tgx[idx] + cy * tgy[idx];
+      }
+      const nccFit = dFit / Math.sqrt(eFit * tEnC);
+      const nccCan = dCan / Math.sqrt(eCan * tEnC);
+      if ((eCan <= eFit * 1.04) || (nccFit < -0.22 && Math.abs(nccCan) < Math.abs(nccFit) - 0.12)) {
+        rec.set(recC);
+        wFinal[0] = wFinal[1] = wFinal[2] = CORNER_WM_WHITE;
+      }
     }
   }
   return { rec, wmRgb: wFinal, aEff };
@@ -2715,7 +2783,7 @@ function ycbcrChromaAlphaRefine(rgbPatch, recRgb, alphaY, wmRgb, evalMask, sz) {
   return out;
 }
 
-function refineCornerContinuousParams(rgba, luma, W, H, x0, y0, sz0, isCanon48) {
+function refineCornerContinuousParams(rgba, luma, W, H, x0, y0, sz0, isCanon48, premul = false) {
   const maxDs = isCanon48 ? 0 : Math.max(6, Math.round(sz0 * 0.22));
   const maxSz = Math.min(240, sz0 + maxDs);
   const minSz = Math.max(18, sz0 - maxDs);
@@ -2732,7 +2800,7 @@ function refineCornerContinuousParams(rgba, luma, W, H, x0, y0, sz0, isCanon48) 
     const tpl = getCornerTemplate(psz);
     const { tgx, tgy, tEnergy, contourIdx, pw } = tpl;
     if (ox < 0 || oy < 0 || ox + pw > winSz || oy + pw > winSz) return -1;
-    let dot = 0, pe = 1e-8, maxV = 0;
+    let dot = 0, pe = 1e-8, rDot = 0, rPe = 1e-8, maxV = 0;
     for (let k = 0; k < contourIdx.length; k++) {
       const ci = contourIdx[k];
       const cy = (ci / pw) | 0, cx = ci - cy * pw;
@@ -2740,9 +2808,15 @@ function refineCornerContinuousParams(rgba, luma, W, H, x0, y0, sz0, isCanon48) 
       const gx = gxWin[wi], gy = gyWin[wi];
       dot += gx * tgx[ci] + gy * tgy[ci];
       pe += gx * gx + gy * gy;
+      const mag = Math.hypot(gx, gy) + 1e-6, sc = mag > 26.0 ? 26.0 / mag : 1.0;
+      const rx = gx * sc, ry = gy * sc;
+      rDot += rx * tgx[ci] + ry * tgy[ci];
+      rPe += rx * rx + ry * ry;
       if (lumaWin[wi] > maxV) maxV = lumaWin[wi];
     }
     let ncc = dot / Math.sqrt(pe * tEnergy);
+    const robNcc = rDot / Math.sqrt(rPe * tEnergy);
+    if (robNcc > ncc && rDot > 0) ncc = robNcc;
     if (maxV >= 252.5) {
       let dotU = 0, peU = 1e-8, teU = 0;
       for (let k = 0; k < contourIdx.length; k++) {
@@ -2812,7 +2886,7 @@ function refineCornerContinuousParams(rgba, luma, W, H, x0, y0, sz0, isCanon48) 
   const pad = 6;
   const outSz = bestSz + 2 * pad;
   const nOut = outSz * outSz;
-  const rgbPatch = extractPaddedRgb(rgba, W, H, bestX - pad, bestY - pad, outSz, outSz);
+  const rgbPatch = extractPaddedRgb(rgba, W, H, bestX - pad, bestY - pad, outSz, outSz, premul);
   const alphaInit = renderCornerAlphaSdf(outSz, bestSz, 0, 0, 0, pad);
   const surroundRgb = estimateSmoothSurround(rgbPatch, alphaInit, outSz);
 
@@ -3028,9 +3102,9 @@ function applyContourRingingDampener(recPatch, alpha, sz, blurSigma, edgeRatio) 
   return { out, applied: true };
 }
 
-function verifyAndExtractCornerRemoval(rgba, luma, W, H, cand) {
+function verifyAndExtractCornerRemoval(rgba, luma, W, H, cand, premul = false) {
   const isCanon48 = cand.isCanon && cand.sz === 48;
-  const ref = refineCornerContinuousParams(rgba, luma, W, H, cand.x, cand.y, cand.sz, isCanon48);
+  const ref = refineCornerContinuousParams(rgba, luma, W, H, cand.x, cand.y, cand.sz, isCanon48, premul);
   if (!ref.recPad) return { payload: null, ncc: ref.bestNcc || 0 };
   const { bx, by, bsz, dxF, dyF, szF, sigF, recPad, wmRgb } = ref;
   const pad = 6;
@@ -3046,7 +3120,7 @@ function verifyAndExtractCornerRemoval(rgba, luma, W, H, cand) {
     if (m2 > 1e-5) { contourIdx.push(i); tEnergy += m2; }
   }
 
-  const rgbBeforePad = extractPaddedRgb(rgba, W, H, bx - pad, by - pad, outSz, outSz);
+  const rgbBeforePad = extractPaddedRgb(rgba, W, H, bx - pad, by - pad, outSz, outSz, premul);
   const lumaBeforePad = new Float32Array(nOut);
   let maxLumaBefore = 0;
   for (let i = 0; i < nOut; i++) {
@@ -3072,51 +3146,71 @@ function verifyAndExtractCornerRemoval(rgba, luma, W, H, cand) {
     if (teU >= 0.16 * tEnergy) { evalIdx = unclip; tEnEval = teU + 1e-8; }
   }
 
-  let dotBefore = 0, pEnergyBefore = 1e-8;
+  let dotBefore = 0, pEnergyBefore = 1e-8, rDotBefore = 0, rPeBefore = 1e-8;
   for (let k = 0; k < evalIdx.length; k++) {
     const idx = evalIdx[k];
-    dotBefore += pgx[idx] * tgx[idx] + pgy[idx] * tgy[idx];
-    pEnergyBefore += pgx[idx] * pgx[idx] + pgy[idx] * pgy[idx];
+    const gx = pgx[idx], gy = pgy[idx];
+    dotBefore += gx * tgx[idx] + gy * tgy[idx];
+    pEnergyBefore += gx * gx + gy * gy;
+    const mag = Math.hypot(gx, gy) + 1e-6, sc = mag > 26.0 ? 26.0 / mag : 1.0;
+    const rx = gx * sc, ry = gy * sc;
+    rDotBefore += rx * tgx[idx] + ry * tgy[idx];
+    rPeBefore += rx * rx + ry * ry;
   }
-  const gradNccBefore = dotBefore / Math.sqrt(pEnergyBefore * tEnEval);
+  let gradNccBefore = dotBefore / Math.sqrt(pEnergyBefore * tEnEval);
   const deltaLuma = dotBefore / tEnEval;
+  const robNccBefore = rDotBefore / Math.sqrt(rPeBefore * tEnEval);
+  const robDeltaLuma = rDotBefore / tEnEval;
 
   const minFullSz = Math.max(22, Math.round(0.015 * Math.min(W, H)));
-  if (!cand.isCanon && szF < minFullSz - 1.5) return { payload: null, ncc: gradNccBefore };
+  if (!cand.isCanon && szF < minFullSz - 1.5) return { payload: null, ncc: Math.max(gradNccBefore, robNccBefore) };
 
-  // 4-Quadrant symmetry & step consistency check
+  // 4-Quadrant symmetry & step consistency check (both L2 and Huber-clipped robust)
   const midX = pad + dxF + szF * 0.5, midY = pad + dyF + szF * 0.5;
   const qDots = [0, 0, 0, 0], qPes = [1e-8, 1e-8, 1e-8, 1e-8], qTes = [1e-8, 1e-8, 1e-8, 1e-8];
+  const qrDots = [0, 0, 0, 0], qrPes = [1e-8, 1e-8, 1e-8, 1e-8];
   const qVals = [[], [], [], []];
   for (let k = 0; k < evalIdx.length; k++) {
     const idx = evalIdx[k];
     const py = (idx / outSz) | 0, px = idx - py * outSz;
     const q = (py >= midY ? 2 : 0) + (px >= midX ? 1 : 0);
-    qDots[q] += pgx[idx] * tgx[idx] + pgy[idx] * tgy[idx];
-    qPes[q] += pgx[idx] * pgx[idx] + pgy[idx] * pgy[idx];
+    const gx = pgx[idx], gy = pgy[idx];
+    qDots[q] += gx * tgx[idx] + gy * tgy[idx];
+    qPes[q] += gx * gx + gy * gy;
+    const mag = Math.hypot(gx, gy) + 1e-6, sc = mag > 26.0 ? 26.0 / mag : 1.0;
+    const rx = gx * sc, ry = gy * sc;
+    qrDots[q] += rx * tgx[idx] + ry * tgy[idx];
+    qrPes[q] += rx * rx + ry * ry;
     qTes[q] += tgx[idx] * tgx[idx] + tgy[idx] * tgy[idx];
     qVals[q].push(lumaBeforePad[idx]);
   }
-  const qNccs = [0, 0, 0, 0], qBgs = [255, 255, 255, 255], qDeltas = [0, 0, 0, 0];
+  const qNccs = [0, 0, 0, 0], qRNccs = [0, 0, 0, 0], qBgs = [255, 255, 255, 255], qDeltas = [0, 0, 0, 0];
   for (let q = 0; q < 4; q++) {
     if (qVals[q].length) {
       qNccs[q] = qDots[q] / Math.sqrt(qPes[q] * qTes[q]);
+      qRNccs[q] = qrDots[q] / Math.sqrt(qrPes[q] * qTes[q]);
       qBgs[q] = medianOf(qVals[q]);
       qDeltas[q] = qDots[q] / qTes[q];
     }
   }
 
-  let minNcc = cand.isCanon ? 0.34 : 0.50;
-  if (deltaLuma < 8.0) minNcc = Math.max(minNcc, 0.56);
-  if (gradNccBefore < minNcc || deltaLuma < 1.8) return { payload: null, ncc: gradNccBefore };
-  if (!quadSymmetryOk(qNccs, qBgs, !cand.isCanon)) return { payload: null, ncc: gradNccBefore };
+  const useRobust = Boolean(cand.isCanon && robNccBefore > gradNccBefore + 0.08 && robNccBefore >= 0.44);
+  const effNccB = useRobust ? robNccBefore : gradNccBefore;
+  const effDluma = useRobust ? robDeltaLuma : deltaLuma;
 
-  const actDeltas = [];
-  for (let q = 0; q < 4; q++) if (qBgs[q] < 236.0) actDeltas.push(qDeltas[q]);
-  if (actDeltas.length >= 3) {
-    const dMed = medianOf(actDeltas.slice());
-    const dMax = Math.max(...actDeltas);
-    if (dMed <= 0.5 || dMax > 3.6 * Math.max(dMed, 4.0)) return { payload: null, ncc: gradNccBefore };
+  let minNcc = cand.isCanon ? 0.34 : 0.50;
+  if (effDluma < 8.0) minNcc = Math.max(minNcc, 0.56);
+  if (effNccB < minNcc || effDluma < 1.8) return { payload: null, ncc: effNccB };
+  if (!quadSymmetryOk(useRobust ? qRNccs : qNccs, qBgs, !cand.isCanon)) return { payload: null, ncc: effNccB };
+
+  if (!useRobust) {
+    const actDeltas = [];
+    for (let q = 0; q < 4; q++) if (qBgs[q] < 236.0) actDeltas.push(qDeltas[q]);
+    if (actDeltas.length >= 3) {
+      const dMed = medianOf(actDeltas.slice());
+      const dMax = Math.max(...actDeltas);
+      if (dMed <= 0.5 || dMax > 3.6 * Math.max(dMed, 4.0)) return { payload: null, ncc: effNccB };
+    }
   }
 
   let maxA = 0;
@@ -3133,34 +3227,56 @@ function verifyAndExtractCornerRemoval(rgba, luma, W, H, cand) {
   }
   const bgLuma = medianOf(bgVals);
   const wLuma = 0.2126 * wmRgb[0] + 0.7152 * wmRgb[1] + 0.0722 * wmRgb[2];
-  if (wLuma < 110.0 || wLuma > 385.0) return { payload: null, ncc: gradNccBefore };
-  if (bgLuma < 248.0 && wLuma <= bgLuma + 1.5) return { payload: null, ncc: gradNccBefore };
-  if (deltaLuma > Math.max(60.0, 260.0 - bgLuma) * 2.4) return { payload: null, ncc: gradNccBefore };
+  if (wLuma < 110.0 || wLuma > 385.0) return { payload: null, ncc: effNccB };
+  if (bgLuma < 248.0 && wLuma <= bgLuma + 1.5) return { payload: null, ncc: effNccB };
+  if (effDluma > Math.max(60.0, 260.0 - bgLuma) * 2.4) return { payload: null, ncc: effNccB };
 
-  // Anti-opaque-sparkle interior step cancellation proof for full-image non-canonical detections
   if (!cand.isCanon && coreValsB.length && bgVals.length) {
     const stepBefore = medianOf(coreValsB) - bgLuma;
     const stepAfter = medianOf(recCoreVals) - medianOf(recBgVals);
-    if (stepBefore >= 8.0 && Math.abs(stepAfter) > 0.42 * stepBefore + 4.0) return { payload: null, ncc: gradNccBefore };
-    if (stepBefore < 1.5) return { payload: null, ncc: gradNccBefore };
+    if (stepBefore >= 8.0 && Math.abs(stepAfter) > 0.42 * stepBefore + 4.0) return { payload: null, ncc: effNccB };
+    if (stepBefore < 1.5) return { payload: null, ncc: effNccB };
   }
 
-  // Gate 3: Physical contour cancellation proof AFTER reverse alpha
+  // Gate 3: Physical contour cancellation proof AFTER reverse alpha (Pythagorean busy-texture aware)
   const { gx: rgx, gy: rgy } = sobelXY(recLumaPad, outSz, outSz);
-  let dotAfter = 0, pEnergyAfter = 1e-8;
+  let dotAfter = 0, pEnergyAfter = 1e-8, rDotAfter = 0, rPeAfter = 1e-8;
   for (let k = 0; k < evalIdx.length; k++) {
     const idx = evalIdx[k];
-    dotAfter += rgx[idx] * tgx[idx] + rgy[idx] * tgy[idx];
-    pEnergyAfter += rgx[idx] * rgx[idx] + rgy[idx] * rgy[idx];
+    const gx = rgx[idx], gy = rgy[idx];
+    dotAfter += gx * tgx[idx] + gy * tgy[idx];
+    pEnergyAfter += gx * gx + gy * gy;
+    const mag = Math.hypot(gx, gy) + 1e-6, sc = mag > 26.0 ? 26.0 / mag : 1.0;
+    const rx = gx * sc, ry = gy * sc;
+    rDotAfter += rx * tgx[idx] + ry * tgy[idx];
+    rPeAfter += rx * rx + ry * ry;
   }
   let gradNccAfter = dotAfter / Math.sqrt(Math.max(pEnergyAfter, 0.10 * pEnergyBefore) * tEnEval);
   let edgeRatio = pEnergyAfter / pEnergyBefore;
+  const robNccAfter = rDotAfter / Math.sqrt(Math.max(rPeAfter, 0.10 * rPeBefore) * tEnEval);
+  const robEr = rPeAfter / rPeBefore;
 
-  const minDrop = cand.isCanon ? 0.24 : 0.36;
-  const maxEr = cand.isCanon ? 0.85 : 0.65;
-  const maxAfterNcc = cand.isCanon ? 0.30 : 0.22;
-  if (!((gradNccBefore - gradNccAfter) >= minDrop && Math.abs(gradNccAfter) <= maxAfterNcc && edgeRatio <= maxEr)) {
-    return { payload: null, ncc: gradNccBefore };
+  if (useRobust) {
+    if (!((robNccBefore - robNccAfter) >= 0.32 && Math.abs(robNccAfter) <= 0.25 && robEr <= 0.85)) {
+      return { payload: null, ncc: effNccB };
+    }
+    gradNccBefore = robNccBefore; gradNccAfter = robNccAfter; edgeRatio = robEr;
+  } else {
+    const minDrop = cand.isCanon ? 0.24 : 0.36;
+    let maxEr;
+    if (cand.isCanon) {
+      maxEr = Math.min(0.99, Math.max(0.85, 1.12 - 0.55 * gradNccBefore * gradNccBefore));
+    } else {
+      maxEr = 0.65;
+      if ((gradNccBefore - gradNccAfter) >= 0.45 && Math.abs(gradNccAfter) <= 0.16) {
+        maxEr = Math.min(0.86, Math.max(0.65, 1.02 - 0.42 * gradNccBefore * gradNccBefore));
+      }
+    }
+    const maxAfterNcc = cand.isCanon ? 0.30 : 0.22;
+    const erOk = (edgeRatio <= maxEr) || (cand.isCanon && robEr <= 0.88);
+    if (!((gradNccBefore - gradNccAfter) >= minDrop && Math.abs(gradNccAfter) <= maxAfterNcc && erOk)) {
+      return { payload: null, ncc: gradNccBefore };
+    }
   }
 
   // Full-image RGB contour energy guard (blocks colorful graphic icons / anime sparkles!)
@@ -3220,48 +3336,171 @@ function verifyAndExtractCornerRemoval(rgba, luma, W, H, cand) {
     ncc: gradNccBefore,
     payload: {
       bx, by, pad, outSz, dxF, dyF, szF, sigF, wmRgb, wLuma,
-      gradNccBefore, gradNccAfter, edgeRatio, tag: cand.tag, recFinalPad, writeMask,
+      gradNccBefore, gradNccAfter, edgeRatio, tag: cand.tag, recFinalPad, alphaRef, writeMask,
     },
   };
 }
 
+function pctOf(arr, q) {
+  if (!arr.length) return 0;
+  arr.sort((a, b) => a - b);
+  const idx = Math.max(0, Math.min(arr.length - 1, Math.floor((q / 100) * (arr.length - 1))));
+  return arr[idx];
+}
+
+function detectHighkeyInkMark(rgba, W, H, cands) {
+  const pad = 6;
+  for (const c of cands) {
+    if (!c.isPri || c.x < 0 || c.y < 0 || c.x + c.sz > W || c.y + c.sz > H) continue;
+    const outSz = c.sz + 2 * pad, n = outSz * outSz;
+    const patch = extractPaddedRgb(rgba, W, H, c.x - pad, c.y - pad, outSz, outSz, false);
+    const alphaRef = renderCornerAlphaSdf(outSz, c.sz, 0, 0, 0, pad);
+    const yB = new Float32Array(n);
+    const allY = [];
+    for (let i = 0; i < n; i++) {
+      const p = i * 3;
+      const yv = 0.2126 * patch[p] + 0.7152 * patch[p + 1] + 0.0722 * patch[p + 2];
+      yB[i] = yv;
+      allY.push(yv);
+    }
+    if (medianOf(allY) < 238.0) continue;
+
+    const coreThresh = 0.72 * CORNER_ALPHA_PEAK;
+    const inkCore = [], inkOut = [];
+    let cMin = 255.0;
+    for (let i = 0; i < n; i++) {
+      const a = alphaRef[i], yv = yB[i];
+      if (a >= coreThresh) {
+        if (yv < cMin) cMin = yv;
+        if (yv < 190.0) inkCore.push(yv);
+      } else if (a < 0.005 && yv < 190.0) {
+        inkOut.push(yv);
+      }
+    }
+    if (inkCore.length < 20 || inkOut.length < 20 || cMin < 54.0) continue;
+    const cP15 = pctOf(inkCore, 15), oP15 = pctOf(inkOut, 15);
+    if (oP15 > 70.0) continue;
+    const expLift = CORNER_ALPHA_PEAK * (CORNER_WM_WHITE - oP15);
+    if (Math.abs((cP15 - oP15) - expLift) > 22.0) continue;
+
+    const rec = new Float32Array(n * 3);
+    const yA = new Float32Array(n);
+    const inkCoreA = [], inkOutA = [];
+    let cntAll = 0, sumA = 0, sumYb = 0, sumYa = 0;
+    const idxAll = [];
+    for (let i = 0; i < n; i++) {
+      const a = alphaRef[i], inv = 1.0 / Math.max(0.08, 1.0 - a), p = i * 3;
+      const r = Math.max(0, Math.min(255, (patch[p] - a * CORNER_WM_WHITE) * inv));
+      const g = Math.max(0, Math.min(255, (patch[p + 1] - a * CORNER_WM_WHITE) * inv));
+      const b = Math.max(0, Math.min(255, (patch[p + 2] - a * CORNER_WM_WHITE) * inv));
+      rec[p] = r; rec[p + 1] = g; rec[p + 2] = b;
+      const ya = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      yA[i] = ya;
+      if (a >= coreThresh && yB[i] < 190.0) inkCoreA.push(ya);
+      else if (a < 0.005 && yB[i] < 190.0) inkOutA.push(ya);
+      if (ya < 95.0 && yB[i] < 210.0) {
+        idxAll.push(i); cntAll++; sumA += a; sumYb += yB[i]; sumYa += ya;
+      }
+    }
+    if (cntAll < 35) continue;
+    const mA = sumA / cntAll, mYb = sumYb / cntAll, mYa = sumYa / cntAll;
+    let vA = 0, vYb = 0, vYa = 0, covB = 0, covA = 0;
+    for (let k = 0; k < cntAll; k++) {
+      const i = idxAll[k];
+      const da = alphaRef[i] - mA, dyb = yB[i] - mYb, dya = yA[i] - mYa;
+      vA += da * da; vYb += dyb * dyb; vYa += dya * dya;
+      covB += da * dyb; covA += da * dya;
+    }
+    if (Math.sqrt(vA / cntAll) < 0.05 || vYb < 1e-6 || vYa < 1e-6) continue;
+    const cb = covB / Math.sqrt(vA * vYb);
+    const ca = covA / Math.sqrt(vA * vYa);
+    const cP15A = pctOf(inkCoreA, 15), oP15A = pctOf(inkOutA, 15);
+    if (cb >= 0.72 && Math.abs(ca) <= 0.35 && Math.abs(cP15A - oP15A) <= 18.0) {
+      const writeMask = new Uint8Array(n);
+      for (let i = 0; i < n; i++) if (alphaRef[i] / CORNER_ALPHA_PEAK > 0.008) writeMask[i] = 1;
+      return {
+        bx: c.x, by: c.y, pad, outSz, dxF: 0, dyF: 0, szF: c.sz, sigF: 0,
+        wmRgb: [CORNER_WM_WHITE, CORNER_WM_WHITE, CORNER_WM_WHITE], wLuma: CORNER_WM_WHITE,
+        gradNccBefore: cb, gradNccAfter: ca, edgeRatio: 0.15, tag: `${c.tag}_ink`,
+        recFinalPad: rec, alphaRef, writeMask,
+      };
+    }
+  }
+  return null;
+}
+
 export function detectAndRemoveCornerMarkInPlace(rgba, W, H) {
   if (W < 64 || H < 64) return { detected: false, removed: false, removed_count: 0 };
-  const luma = extractLuma(rgba, W, H);
-
-  // Tier 1: Fast 4-corner canonical check
-  const cands = getCornerCandidates(W, H);
-  let tier1 = null;
-  for (const c of cands) {
-    const sc = scoreCornerIntPatch(luma, W, H, c.x, c.y, c.sz);
-    if (!tier1 || sc.gradNcc > tier1.gradNcc) tier1 = { ...c, ...sc };
+  const nPx = W * H;
+  let hasTransparency = false;
+  for (let i = 3; i < rgba.length; i += 4) {
+    if (rgba[i] < 250) { hasTransparency = true; break; }
+  }
+  const luma = new Float32Array(nPx);
+  if (hasTransparency) {
+    for (let i = 0, p = 0; i < nPx; i++, p += 4) {
+      const af = rgba[p + 3] / 255.0;
+      luma[i] = (0.2126 * rgba[p] + 0.7152 * rgba[p + 1] + 0.0722 * rgba[p + 2]) * af;
+    }
+  } else {
+    for (let i = 0, p = 0; i < nPx; i++, p += 4) {
+      luma[i] = 0.2126 * rgba[p] + 0.7152 * rgba[p + 1] + 0.0722 * rgba[p + 2];
+    }
   }
 
-  if (tier1 && tier1.gradNcc >= 0.22) {
-    const bx = tier1.x, by = tier1.y, sz = tier1.sz;
+  // Tier 1: Fast 4-corner & multi-ratio canonical check (evaluate TOP 4 distinct hits!)
+  const cands = getCornerCandidates(W, H);
+  let bestRejectedNcc = 0;
+  const tier1Scored = [];
+  for (const c of cands) {
+    const sc = scoreCornerIntPatch(luma, W, H, c.x, c.y, c.sz);
+    if (sc.gradNcc > bestRejectedNcc) bestRejectedNcc = sc.gradNcc;
+    if (sc.gradNcc >= 0.22 && sc.dLuma > 1.0) {
+      tier1Scored.push({ ...c, ...sc, rank: sc.gradNcc + (c.isPri ? 0.08 : 0) });
+    }
+  }
+  tier1Scored.sort((a, b) => b.rank - a.rank);
+
+  const tier1Top = [];
+  for (const c of tier1Scored) {
+    const cx = c.x + c.sz * 0.5, cy = c.y + c.sz * 0.5;
+    let dup = false;
+    for (const t of tier1Top) {
+      if (Math.hypot(cx - (t.x + t.sz * 0.5), cy - (t.y + t.sz * 0.5)) < Math.max(c.sz, t.sz) * 0.40 && Math.abs(c.sz - t.sz) <= 4) {
+        dup = true; break;
+      }
+    }
+    if (dup) continue;
+    let best = c;
     for (let dy = -2; dy <= 2; dy++) {
       for (let dx = -2; dx <= 2; dx++) {
         if (!dx && !dy) continue;
-        const nx = bx + dx, ny = by + dy;
-        if (nx < 0 || ny < 0 || nx + sz > W || ny + sz > H) continue;
-        const sc = scoreCornerIntPatch(luma, W, H, nx, ny, sz);
-        if (sc.gradNcc > tier1.gradNcc + 0.015) tier1 = { ...tier1, x: nx, y: ny, ...sc };
+        const nx = c.x + dx, ny = c.y + dy;
+        if (nx < 0 || ny < 0 || nx + c.sz > W || ny + c.sz > H) continue;
+        const sc = scoreCornerIntPatch(luma, W, H, nx, ny, c.sz);
+        if (sc.gradNcc > best.gradNcc + 0.015) best = { ...best, x: nx, y: ny, ...sc };
       }
+    }
+    tier1Top.push(best);
+    if (tier1Top.length >= 4) break;
+  }
+
+  const removedPayloads = [];
+  for (const t1 of tier1Top) {
+    const minT1 = t1.isPri ? 0.34 : 0.44;
+    if (t1.gradNcc >= minT1 && t1.dLuma > 1.2) {
+      const v = verifyAndExtractCornerRemoval(rgba, luma, W, H, {
+        x: t1.x, y: t1.y, sz: t1.sz, tag: t1.tag, isCanon: t1.isPri,
+      }, hasTransparency);
+      if (v.ncc > bestRejectedNcc) bestRejectedNcc = v.ncc;
+      if (v.payload) { removedPayloads.push(v.payload); break; }
     }
   }
 
-  let bestRejectedNcc = tier1 ? tier1.gradNcc : 0;
-  const removedPayloads = [];
-
-  if (tier1) {
-    const minT1 = tier1.isPri ? 0.34 : 0.44;
-    if (tier1.gradNcc >= minT1 && tier1.dLuma > 1.2) {
-      const v = verifyAndExtractCornerRemoval(rgba, luma, W, H, {
-        x: tier1.x, y: tier1.y, sz: tier1.sz, tag: tier1.tag, isCanon: tier1.isPri,
-      });
-      if (v.ncc > bestRejectedNcc) bestRejectedNcc = v.ncc;
-      if (v.payload) removedPayloads.push(v.payload);
-    }
+  // Tier 1b: Fast high-key white-paper ink-floor check (<1ms)
+  if (!removedPayloads.length && !hasTransparency) {
+    const inkPl = detectHighkeyInkMark(rgba, W, H, cands);
+    if (inkPl) removedPayloads.push(inkPl);
   }
 
   // Tier 2: 100% FULL-IMAGE multi-scale pyramid scan (supports relocated marks & multi-mark collages up to 3)
@@ -3283,7 +3522,7 @@ export function detectAndRemoveCornerMarkInPlace(rgba, W, H) {
 
       const v = verifyAndExtractCornerRemoval(rgba, luma, W, H, {
         x: pk.x, y: pk.y, sz: pk.sz, tag: pk.tag, isCanon: false,
-      });
+      }, hasTransparency);
       if (v.ncc > bestRejectedNcc) bestRejectedNcc = v.ncc;
       if (v.payload) removedPayloads.push(v.payload);
     }
@@ -3308,9 +3547,31 @@ export function detectAndRemoveCornerMarkInPlace(rgba, W, H) {
         if (!pl.writeMask[si]) continue;
         const dp = (dstRow + ix) * 4;
         const sp = si * 3;
-        rgba[dp] = Math.max(0, Math.min(255, Math.round(pl.recFinalPad[sp])));
-        rgba[dp + 1] = Math.max(0, Math.min(255, Math.round(pl.recFinalPad[sp + 1])));
-        rgba[dp + 2] = Math.max(0, Math.min(255, Math.round(pl.recFinalPad[sp + 2])));
+        if (hasTransparency) {
+          const aOut = rgba[dp + 3] / 255.0;
+          if (aOut >= 0.996) {
+            rgba[dp] = Math.max(0, Math.min(255, Math.round(pl.recFinalPad[sp])));
+            rgba[dp + 1] = Math.max(0, Math.min(255, Math.round(pl.recFinalPad[sp + 1])));
+            rgba[dp + 2] = Math.max(0, Math.min(255, Math.round(pl.recFinalPad[sp + 2])));
+          } else {
+            const aWm = Math.max(0, Math.min(CORNER_WM_MAX_ALPHA, pl.alphaRef[si] * (CORNER_WM_WHITE / 255.0)));
+            let aBg = (aOut - aWm) / Math.max(1.0 - CORNER_WM_MAX_ALPHA, 1.0 - aWm);
+            if (aBg <= 0.015) {
+              rgba[dp] = 0; rgba[dp + 1] = 0; rgba[dp + 2] = 0; rgba[dp + 3] = 0;
+            } else {
+              if (aBg > 1.0) aBg = 1.0;
+              const invA = 1.0 / aBg;
+              rgba[dp] = Math.max(0, Math.min(255, Math.round(pl.recFinalPad[sp] * invA)));
+              rgba[dp + 1] = Math.max(0, Math.min(255, Math.round(pl.recFinalPad[sp + 1] * invA)));
+              rgba[dp + 2] = Math.max(0, Math.min(255, Math.round(pl.recFinalPad[sp + 2] * invA)));
+              rgba[dp + 3] = Math.max(0, Math.min(255, Math.round(aBg * 255.0)));
+            }
+          }
+        } else {
+          rgba[dp] = Math.max(0, Math.min(255, Math.round(pl.recFinalPad[sp])));
+          rgba[dp + 1] = Math.max(0, Math.min(255, Math.round(pl.recFinalPad[sp + 1])));
+          rgba[dp + 2] = Math.max(0, Math.min(255, Math.round(pl.recFinalPad[sp + 2])));
+        }
       }
     }
     allBboxes.push([Math.round(pl.bx + pl.dxF), Math.round(pl.by + pl.dyF), Math.round(pl.szF), Math.round(pl.szF)]);
