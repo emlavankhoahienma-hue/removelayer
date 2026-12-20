@@ -2666,9 +2666,9 @@ function estimateWmRgbAndInvert(rgbPatch, alpha, tgx, tgy, contourIdx, sz, isNat
   }
 
   const rec = new Float32Array(n * 3);
-  const applyRec = (wVec, dst) => {
+  const applyRec = (aMap, wVec, dst) => {
     for (let i = 0; i < n; i++) {
-      const a = aEff[i], inv = inv1ma[i], p = i * 3;
+      const a = aMap[i], inv = 1.0 / Math.max(1.0 - CORNER_WM_MAX_ALPHA, 1.0 - a), p = i * 3;
       for (let c = 0; c < 3; c++) {
         const pc = rgbPatch[p + c];
         let rc = (pc - a * wVec[c]) * inv;
@@ -2688,47 +2688,128 @@ function estimateWmRgbAndInvert(rgbPatch, alpha, tgx, tgy, contourIdx, sz, isNat
       }
     }
   };
-  applyRec(wFinal, rec);
+  applyRec(aEff, wFinal, rec);
 
-  // Canonical neutral-white anchor guard (prevents dark nearby borders from overshooting wFinal > 252.2)
+  const cmEval = [];
+  let tEnC = 1e-8;
+  for (let k = 0; k < contourIdx.length; k++) {
+    const idx = contourIdx[k], p = idx * 3;
+    const yO = 0.2126 * rgbPatch[p] + 0.7152 * rgbPatch[p + 1] + 0.0722 * rgbPatch[p + 2];
+    if (yO < 252.0) { cmEval.push(idx); tEnC += tgx[idx] * tgx[idx] + tgy[idx] * tgy[idx]; }
+  }
+
+  // Variable peak-opacity branch for Classic Gemini / Imagen 3 marks (peak alpha ~0.45..0.78 instead of 0.305)
+  let peakAlpha = aMax;
+  if (!isNative48 && aMax > 0.05 && activeIdx.length >= 2 && cmEval.length >= 16) {
+    const actW = activeIdx.map(c => wFinal[c]);
+    if (medianOf(actW) > 272.0) {
+      const aUnit = new Float32Array(n);
+      for (let i = 0; i < n; i++) aUnit[i] = Math.max(0, Math.min(1, aEff[i] / aMax));
+      const kCh = [];
+      for (const ci of activeIdx) {
+        if (chBg[ci] >= 225.0) continue;
+        const ks = [];
+        for (let i = 0; i < n; i++) {
+          if (aEff[i] >= coreThresh && rgbPatch[i * 3 + ci] < 252.5) {
+            const sc = surroundRgb[i * 3 + ci];
+            ks.push((rgbPatch[i * 3 + ci] - sc) / (Math.max(18.0, 253.5 - sc) * Math.max(aUnit[i], 0.25)));
+          }
+        }
+        if (ks.length >= 16) kCh.push(medianOf(ks));
+        else kCh.push((wRaw[ci] - chBg[ci]) * aMax / Math.max(18.0, 253.5 - chBg[ci]));
+      }
+      if (kCh.length >= 2) {
+        const kMed = medianOf(kCh.slice());
+        const kSpread = Math.max(...kCh) - Math.min(...kCh);
+        if (kMed >= 0.37 && kMed <= 0.80 && kSpread <= 0.14) {
+          const surrY = new Float32Array(n);
+          const yBuf = new Float32Array(n);
+          const corePos = [];
+          for (let i = 0; i < n; i++) {
+            const p = i * 3;
+            surrY[i] = 0.2126 * surroundRgb[p] + 0.7152 * surroundRgb[p + 1] + 0.0722 * surroundRgb[p + 2];
+            if (aEff[i] >= coreThresh) corePos.push(i);
+          }
+          const scoreRec = (rArr) => {
+            for (let i = 0; i < n; i++) {
+              const p = i * 3;
+              yBuf[i] = 0.2126 * rArr[p] + 0.7152 * rArr[p + 1] + 0.0722 * rArr[p + 2];
+            }
+            const g = sobelXY(yBuf, sz, sz);
+            let e = 1e-8;
+            for (let k = 0; k < cmEval.length; k++) {
+              const idx = cmEval[k];
+              const m = Math.hypot(g.gx[idx], g.gy[idx]) + 1e-6, s = m > 26.0 ? 26.0 / m : 1.0;
+              const rx = g.gx[idx] * s, ry = g.gy[idx] * s;
+              e += rx * rx + ry * ry;
+            }
+            if (corePos.length) {
+              const cd = [];
+              for (let k = 0; k < corePos.length; k++) cd.push(yBuf[corePos[k]] - surrY[corePos[k]]);
+              const cb = medianOf(cd);
+              e += cb * cb * cmEval.length * 0.25;
+            }
+            return e;
+          };
+          let eBestV = scoreRec(rec);
+          const wVar = [253.5, 253.5, 253.5];
+          const atBuf = new Float32Array(n);
+          const rtBuf = new Float32Array(n * 3);
+          let bestK = -1;
+          let bestRecV = null, bestAV = null;
+          for (const dk of [-0.04, -0.02, 0.0, 0.02, 0.04]) {
+            const kt = Math.max(0.36, Math.min(0.82, kMed + dk));
+            for (let i = 0; i < n; i++) atBuf[i] = Math.min(CORNER_WM_MAX_ALPHA, aUnit[i] * kt);
+            applyRec(atBuf, wVar, rtBuf);
+            const ev = scoreRec(rtBuf);
+            if (ev < eBestV * 0.94) {
+              eBestV = ev;
+              bestK = kt;
+              bestRecV = new Float32Array(rtBuf);
+              bestAV = new Float32Array(atBuf);
+            }
+          }
+          if (bestRecV) {
+            rec.set(bestRecV);
+            aEff.set(bestAV);
+            wFinal[0] = wFinal[1] = wFinal[2] = 253.5;
+            peakAlpha = bestK;
+          }
+        }
+      }
+    }
+  }
+
+  // Canonical neutral-white anchor guard (for standard ~0.305 alpha): prevents dark nearby borders from overshooting
   const maxDevW = Math.max(Math.abs(wFinal[0] - CORNER_WM_WHITE), Math.abs(wFinal[1] - CORNER_WM_WHITE), Math.abs(wFinal[2] - CORNER_WM_WHITE));
-  if (maxDevW > 10.0) {
+  if (peakAlpha <= CORNER_ALPHA_PEAK * 1.15 && maxDevW > 10.0 && cmEval.length >= 16) {
     const recC = new Float32Array(n * 3);
-    applyRec([CORNER_WM_WHITE, CORNER_WM_WHITE, CORNER_WM_WHITE], recC);
+    applyRec(aEff, [CORNER_WM_WHITE, CORNER_WM_WHITE, CORNER_WM_WHITE], recC);
     const yFit = new Float32Array(n), yCan = new Float32Array(n);
-    const cmEval = [];
-    let tEnC = 1e-8;
     for (let i = 0; i < n; i++) {
       const p = i * 3;
       yFit[i] = 0.2126 * rec[p] + 0.7152 * rec[p + 1] + 0.0722 * rec[p + 2];
       yCan[i] = 0.2126 * recC[p] + 0.7152 * recC[p + 1] + 0.0722 * recC[p + 2];
     }
-    for (let k = 0; k < contourIdx.length; k++) {
-      const idx = contourIdx[k], p = idx * 3;
-      const yO = 0.2126 * rgbPatch[p] + 0.7152 * rgbPatch[p + 1] + 0.0722 * rgbPatch[p + 2];
-      if (yO < 252.0) { cmEval.push(idx); tEnC += tgx[idx] * tgx[idx] + tgy[idx] * tgy[idx]; }
+    const gf = sobelXY(yFit, sz, sz), gc = sobelXY(yCan, sz, sz);
+    let eFit = 1e-8, dFit = 0, eCan = 1e-8, dCan = 0;
+    for (let k = 0; k < cmEval.length; k++) {
+      const idx = cmEval[k];
+      const mf = Math.hypot(gf.gx[idx], gf.gy[idx]) + 1e-6, sf = mf > 26.0 ? 26.0 / mf : 1.0;
+      const fx = gf.gx[idx] * sf, fy = gf.gy[idx] * sf;
+      eFit += fx * fx + fy * fy; dFit += fx * tgx[idx] + fy * tgy[idx];
+      const mc = Math.hypot(gc.gx[idx], gc.gy[idx]) + 1e-6, sc = mc > 26.0 ? 26.0 / mc : 1.0;
+      const cx = gc.gx[idx] * sc, cy = gc.gy[idx] * sc;
+      eCan += cx * cx + cy * cy; dCan += cx * tgx[idx] + cy * tgy[idx];
     }
-    if (cmEval.length >= 16) {
-      const gf = sobelXY(yFit, sz, sz), gc = sobelXY(yCan, sz, sz);
-      let eFit = 1e-8, dFit = 0, eCan = 1e-8, dCan = 0;
-      for (let k = 0; k < cmEval.length; k++) {
-        const idx = cmEval[k];
-        const mf = Math.hypot(gf.gx[idx], gf.gy[idx]) + 1e-6, sf = mf > 26.0 ? 26.0 / mf : 1.0;
-        const fx = gf.gx[idx] * sf, fy = gf.gy[idx] * sf;
-        eFit += fx * fx + fy * fy; dFit += fx * tgx[idx] + fy * tgy[idx];
-        const mc = Math.hypot(gc.gx[idx], gc.gy[idx]) + 1e-6, sc = mc > 26.0 ? 26.0 / mc : 1.0;
-        const cx = gc.gx[idx] * sc, cy = gc.gy[idx] * sc;
-        eCan += cx * cx + cy * cy; dCan += cx * tgx[idx] + cy * tgy[idx];
-      }
-      const nccFit = dFit / Math.sqrt(eFit * tEnC);
-      const nccCan = dCan / Math.sqrt(eCan * tEnC);
-      if ((eCan <= eFit * 1.04) || (nccFit < -0.22 && Math.abs(nccCan) < Math.abs(nccFit) - 0.12)) {
-        rec.set(recC);
-        wFinal[0] = wFinal[1] = wFinal[2] = CORNER_WM_WHITE;
-      }
+    const nccFit = dFit / Math.sqrt(eFit * tEnC);
+    const nccCan = dCan / Math.sqrt(eCan * tEnC);
+    if ((eCan <= eFit * 1.04) || (nccFit < -0.22 && Math.abs(nccCan) < Math.abs(nccFit) - 0.12)) {
+      rec.set(recC);
+      wFinal[0] = wFinal[1] = wFinal[2] = CORNER_WM_WHITE;
     }
   }
-  return { rec, wmRgb: wFinal, aEff };
+  return { rec, wmRgb: wFinal, aEff, peakAlpha };
 }
 
 function ycbcrChromaAlphaRefine(rgbPatch, recRgb, alphaY, wmRgb, evalMask, sz) {
@@ -2930,7 +3011,7 @@ function refineCornerContinuousParams(rgba, luma, W, H, x0, y0, sz0, isCanon48, 
     const cIdx = [];
     for (let i = 0; i < nOut; i++) if (tgx[i] * tgx[i] + tgy[i] * tgy[i] > 1e-5) cIdx.push(i);
     const isNat = bestSz === 48 && Math.abs(szF - 48) < 0.02 && Math.abs(dxF) < 0.02 && Math.abs(dyF) < 0.02 && sigF < 0.04;
-    const { rec, wmRgb, aEff } = estimateWmRgbAndInvert(rgbPatch, a, tgx, tgy, cIdx, outSz, isNat, surroundRgb, sigF);
+    const { rec, wmRgb, aEff, peakAlpha } = estimateWmRgbAndInvert(rgbPatch, a, tgx, tgy, cIdx, outSz, isNat, surroundRgb, sigF);
     const recY = new Float32Array(nOut);
     for (let i = 0; i < nOut; i++) {
       const p = i * 3;
@@ -2946,15 +3027,16 @@ function refineCornerContinuousParams(rgba, luma, W, H, x0, y0, sz0, isCanon48, 
       const bias = medianOf(diffs);
       eCore = bias * bias * ebCount * 0.20;
     }
-    return { e: eGrad + eCore, rec, wmRgb, aEff };
+    return { e: eGrad + eCore, rec, wmRgb, aEff, peakAlpha };
   };
 
   let curDx = 0, curDy = 0, curSz = bestSz, curSig = 0;
   let best = evalObj(curDx, curDy, curSz, curSig);
 
-  if (best.e / eBefore <= 0.10) {
+  const earlyThresh = (bestSz === 48 && best.peakAlpha <= CORNER_ALPHA_PEAK * 1.15) ? 0.08 : 0.012;
+  if (best.e / eBefore <= earlyThresh) {
     best.rec = ycbcrChromaAlphaRefine(rgbPatch, best.rec, best.aEff, best.wmRgb, eb, outSz);
-    return { bx: bestX, by: bestY, bsz: bestSz, dxF: curDx, dyF: curDy, szF: curSz, sigF: curSig, recPad: best.rec, wmRgb: best.wmRgb };
+    return { bx: bestX, by: bestY, bsz: bestSz, dxF: curDx, dyF: curDy, szF: curSz, sigF: curSig, recPad: best.rec, wmRgb: best.wmRgb, peakAlpha: best.peakAlpha };
   }
 
   const nativeE = best.e;
@@ -3007,14 +3089,17 @@ function refineCornerContinuousParams(rgba, luma, W, H, x0, y0, sz0, isCanon48, 
   }
 
   best.rec = ycbcrChromaAlphaRefine(rgbPatch, best.rec, best.aEff, best.wmRgb, eb, outSz);
-  return { bx: bestX, by: bestY, bsz: bestSz, dxF: curDx, dyF: curDy, szF: curSz, sigF: curSig, recPad: best.rec, wmRgb: best.wmRgb };
+  return { bx: bestX, by: bestY, bsz: bestSz, dxF: curDx, dyF: curDy, szF: curSz, sigF: curSig, recPad: best.rec, wmRgb: best.wmRgb, peakAlpha: best.peakAlpha };
 }
 
-function applyContourRingingDampener(recPatch, alpha, sz, blurSigma, edgeRatio) {
-  if (blurSigma < 0.15 && edgeRatio < 0.16) return { out: recPatch, applied: false };
+function applyContourRingingDampener(recPatch, alpha, sz, blurSigma, edgeRatio, peakAlpha = CORNER_ALPHA_PEAK) {
+  const highOp = peakAlpha > CORNER_ALPHA_PEAK * 1.18;
+  if (!highOp && blurSigma < 0.15 && edgeRatio < 0.16) return { out: recPatch, applied: false };
   const n = sz * sz;
+  let maxA = 1e-5;
+  for (let i = 0; i < n; i++) if (alpha[i] > maxA) maxA = alpha[i];
   const star = new Uint8Array(n);
-  for (let i = 0; i < n; i++) if (alpha[i] / CORNER_ALPHA_PEAK > 0.05) star[i] = 1;
+  for (let i = 0; i < n; i++) if (alpha[i] / maxA > 0.05) star[i] = 1;
 
   const dil1 = new Uint8Array(n);
   const ero1 = new Uint8Array(n);
@@ -3063,7 +3148,55 @@ function applyContourRingingDampener(recPatch, alpha, sz, blurSigma, edgeRatio) 
   const bgGrad = (extGrads.length ? medianOf(extGrads) : 2.0) + 0.8;
   const bandGrad = medianOf(bandGrads);
   const excess = bandGrad / bgGrad;
-  if (excess < 1.15 && blurSigma < 0.25 && edgeRatio < 0.22) return { out: recPatch, applied: false };
+  if (!highOp && excess < 1.15 && blurSigma < 0.25 && edgeRatio < 0.22) return { out: recPatch, applied: false };
+
+  // For high-opacity resized/JPEG marks (e.g. classic Gemini k~0.50), interpolate the 1.5px transition rim from clean non-rim neighbors!
+  if (highOp) {
+    const rim = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      const an = alpha[i] / maxA;
+      if ((an > 0.015 && an < 0.92) || band[i]) rim[i] = 1;
+    }
+    const rimD = new Uint8Array(n);
+    for (let y = 0; y < sz; y++) {
+      for (let x = 0; x < sz; x++) {
+        const i = y * sz + x;
+        rimD[i] = rim[i] |
+          (y > 0 ? rim[(y - 1) * sz + x] : 0) |
+          (y + 1 < sz ? rim[(y + 1) * sz + x] : 0) |
+          (x > 0 ? rim[y * sz + x - 1] : 0) |
+          (x + 1 < sz ? rim[y * sz + x + 1] : 0);
+      }
+    }
+    const out = new Float32Array(recPatch);
+    for (let y = 0; y < sz; y++) {
+      for (let x = 0; x < sz; x++) {
+        const i = y * sz + x;
+        if (!rimD[i]) continue;
+        let nr = 0, ng = 0, nb = 0, den = 0;
+        for (let dy = -3; dy <= 3; dy++) {
+          const ny = y + dy < 0 ? 0 : (y + dy >= sz ? sz - 1 : y + dy);
+          for (let dx = -3; dx <= 3; dx++) {
+            if (!dx && !dy) continue;
+            const nx = x + dx < 0 ? 0 : (x + dx >= sz ? sz - 1 : x + dx);
+            const ni = ny * sz + nx;
+            if (rimD[ni]) continue;
+            const wt = 1.0 / (dx * dx + dy * dy);
+            const np = ni * 3;
+            nr += recPatch[np] * wt; ng += recPatch[np + 1] * wt; nb += recPatch[np + 2] * wt;
+            den += wt;
+          }
+        }
+        if (den > 1e-6) {
+          const p = i * 3;
+          out[p] = Math.max(0, Math.min(255, recPatch[p] * 0.12 + (nr / den) * 0.88));
+          out[p + 1] = Math.max(0, Math.min(255, recPatch[p + 1] * 0.12 + (ng / den) * 0.88));
+          out[p + 2] = Math.max(0, Math.min(255, recPatch[p + 2] * 0.12 + (nb / den) * 0.88));
+        }
+      }
+    }
+    return { out, applied: true };
+  }
 
   const strength = Math.max(0.18, Math.min(0.62, 0.32 * Math.max(0, excess - 0.85) + 0.25 * Math.min(1, blurSigma)));
   const cStrength = Math.min(0.80, strength * 1.40);
@@ -3106,7 +3239,7 @@ function verifyAndExtractCornerRemoval(rgba, luma, W, H, cand, premul = false) {
   const isCanon48 = cand.isCanon && cand.sz === 48;
   const ref = refineCornerContinuousParams(rgba, luma, W, H, cand.x, cand.y, cand.sz, isCanon48, premul);
   if (!ref.recPad) return { payload: null, ncc: ref.bestNcc || 0 };
-  const { bx, by, bsz, dxF, dyF, szF, sigF, recPad, wmRgb } = ref;
+  const { bx, by, bsz, dxF, dyF, szF, sigF, recPad, wmRgb, peakAlpha = CORNER_ALPHA_PEAK } = ref;
   const pad = 6;
   const outSz = bsz + 2 * pad;
   const nOut = outSz * outSz;
@@ -3295,7 +3428,7 @@ function verifyAndExtractCornerRemoval(rgba, luma, W, H, cand, premul = false) {
     if (rgbEA / rgbEB > 0.72) return { payload: null, ncc: gradNccBefore };
   }
 
-  const damp = applyContourRingingDampener(recPad, alphaRef, outSz, sigF, edgeRatio);
+  const damp = applyContourRingingDampener(recPad, alphaRef, outSz, sigF, edgeRatio, peakAlpha);
   const recFinalPad = damp.out;
   if (damp.applied) {
     const finalY = new Float32Array(nOut);
@@ -3616,17 +3749,17 @@ export async function processImageBuffer(raw, filename, mimeType, presetKey = 'b
   const ref = buildCompactReference(decoded.rgba, decoded.width, decoded.height);
   const isInput444Jpeg = before.format === 'JPEG' && detectJpegSubsampling444(raw);
   const forcePng = Boolean(options.forcePng);
-  const targetFmt = forcePng
+  let targetFmt = forcePng
     ? 'PNG'
     : ((before.format === 'JPEG' || before.format === 'PNG' || before.format === 'WEBP') ? before.format : 'PNG');
-  const mimeOut = targetFmt === 'JPEG' ? 'image/jpeg' : (targetFmt === 'WEBP' ? 'image/webp' : 'image/png');
-  const outFilename = forcePng && /\.jpe?g$/i.test(filename)
+  let mimeOut = targetFmt === 'JPEG' ? 'image/jpeg' : (targetFmt === 'WEBP' ? 'image/webp' : 'image/png');
+  let outFilename = forcePng && /\.jpe?g$/i.test(filename)
     ? filename.replace(/\.jpe?g$/i, '.png')
     : filename;
 
   // Single reusable output RGBA buffer across all attempts -> prevents RAM doubling/GC spikes
   const reusableOutRgba = new Uint8ClampedArray(decoded.rgba.length);
-  const isLosslessPng = targetFmt === 'PNG';
+  let isLosslessPng = targetFmt === 'PNG';
   let bestRgba = null;
 
   let strength = 1.0;
@@ -3696,6 +3829,23 @@ export async function processImageBuffer(raw, filename, mimeType, presetKey = 'b
         strength *= 0.74;
       }
       if (strength < 0.08) break;
+    }
+  }
+
+  // If browser's lossy 4:2:0 JPEG re-encode itself violated strict Q3 (e.g. dark shadows / 4:4:4 JPEG),
+  // automatically promote to lossless PNG under the EXACT SAME strict Q1-Q5 thresholds (never weakens thresholds!)
+  if (!best && targetFmt === 'JPEG') {
+    const pngParams = buildAdaptiveParams(ref.profile, preset, 1.0, 1.0, 1.0);
+    conditionPixelsStreaming(ref, reusableOutRgba, pngParams, preset.key);
+    const pngMetrics = evaluateMetricsFast(ref, reusableOutRgba);
+    const pngGate = checkGate(pngMetrics, preset.thresholds);
+    if (pngGate.passed) {
+      targetFmt = 'PNG';
+      mimeOut = 'image/png';
+      outFilename = /\.jpe?g$/i.test(filename) ? filename.replace(/\.jpe?g$/i, '.png') : filename;
+      isLosslessPng = true;
+      best = { bytes: null, params: pngParams, gate: pngGate, after: null };
+      bestRgba = new Uint8ClampedArray(reusableOutRgba);
     }
   }
 

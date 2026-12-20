@@ -289,10 +289,10 @@ def process_single_image(
             strength_scale = min(preset.max_strength_scale * 1.6, strength_scale * 1.45)
             flat_guard = max(0.35, flat_guard * 0.68)
         else:
-            if target_format == "JPEG" and current_jpeg_quality < 98 and (
-                failed_names & {"delta_e_max", "delta_e_p99", "flat_delta_e_max", "border_delta_e_p99"}
+            if target_format == "JPEG" and current_jpeg_quality < 100 and (
+                failed_names & {"delta_e_max", "delta_e_p99", "flat_delta_e_max", "flat_delta_e_p99", "border_delta_e_p99"}
             ):
-                current_jpeg_quality = 98
+                current_jpeg_quality = 98 if current_jpeg_quality < 98 else 100
             if failed_names & {
                 "flat_delta_e_mean",
                 "flat_delta_e_p99",
@@ -329,6 +329,39 @@ def process_single_image(
         else:
             best_passing_bytes = None
             best_passing_after = None
+
+    # If lossy JPEG re-encoding itself violated strict Q3 (e.g. dark shadow YCbCr rounding) even at q=100,
+    # try a lossless PNG output under the EXACT SAME strict Q1-Q5 thresholds (never weakens thresholds, preserves R9!)
+    if best_passing_bytes is None and target_format == "JPEG" and orig_oriented.mode != "CMYK":
+        png_params = build_adaptive_params(profile, preset, strength_scale=1.0, flat_guard_boost=1.0, detail_guard_boost=1.0)
+        png_img = apply_pixel_conditioning(
+            base_img,
+            activity_map=activity_map,
+            params=png_params,
+            preset_key=preset.key,
+            caps=caps,
+        )
+        png_metrics = compute_quality_metrics(base_img, png_img, caps, ref_cache=ref_cache)
+        png_gate = evaluate_quality_gate(png_metrics, preset.thresholds)
+        if png_gate.passed:
+            png_out_path = out_path.with_suffix(".png")
+            png_bytes = encode_image_clean(
+                png_img,
+                target_format="PNG",
+                icc_profile=before_report.icc_profile,
+                dpi=before_report.dpi,
+                jpeg_quality=100,
+                webp_lossless=False,
+            )
+            png_ins = inspect_image_bytes(png_bytes, filename=png_out_path.name, path_str=str(png_out_path))
+            icc_ok = (before_report.icc_profile is None) or (png_ins.icc_profile == before_report.icc_profile)
+            if png_ins.is_clean and icc_ok and (png_ins.width, png_ins.height) == orig_oriented.size:
+                out_path = png_out_path
+                target_format = "PNG"
+                best_passing_bytes = png_bytes
+                best_passing_params = png_params
+                best_passing_gate = png_gate
+                best_passing_after = png_ins
 
     notes: List[str] = []
 

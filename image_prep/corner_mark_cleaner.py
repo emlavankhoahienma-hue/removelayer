@@ -748,56 +748,85 @@ def _estimate_wm_rgb_and_invert(
     else:
         w_final[:] = WM_WHITE
 
-    rec = (rgb_patch - a_eff[..., None] * w_final.reshape(1, 1, 3)) * inv_1ma[..., None]
-
-    if np.any((rgb_patch >= 246.0) & (a_eff[..., None] > 0.005)):
-        for c in range(3):
-            p_c = rgb_patch[..., c]
-            r_c = rec[..., c]
-            s_c = surround_rgb[..., c]
-            near_sat = (p_c >= 246.0) & (a_eff > 0.005)
-            if not np.any(near_sat):
-                continue
-            sat_w = np.clip((p_c - 246.0) / 8.5, 0.0, 1.0)
-            surr_sat = np.clip((s_c - 242.0) / 12.0, 0.0, 1.0)
-            guard_floor = np.minimum(p_c, s_c) - 1.0
-            blended_hi = np.maximum(r_c, guard_floor)
-            r_c = r_c * (1.0 - sat_w * surr_sat) + blended_hi * (sat_w * surr_sat)
-
-            hard_clip = (p_c >= 253.5) & (a_eff > 0.04) & (s_c < 252.0)
-            if np.any(hard_clip):
-                clip_mix = np.clip((p_c - 252.5) / 2.5, 0.0, 1.0) * 0.72
-                target = np.maximum(r_c, s_c)
-                r_c = np.where(hard_clip, r_c * (1.0 - clip_mix) + target * clip_mix, r_c)
-
-            rec[..., c] = r_c
-
-    rec = np.clip(rec, 0.0, 255.0)
-
-    # Canonical neutral-white anchor guard: prevents dark nearby borders from dragging w_final above 252.2 and overshooting
-    if float(np.max(np.abs(w_final - WM_WHITE))) > 10.0:
-        rec_c = (rgb_patch - a_eff[..., None] * WM_WHITE) * inv_1ma[..., None]
-        if np.any((rgb_patch >= 246.0) & (a_eff[..., None] > 0.005)):
-            for c in range(3):
-                p_c = rgb_patch[..., c]
-                r_c = rec_c[..., c]
-                s_c = surround_rgb[..., c]
-                near_sat = (p_c >= 246.0) & (a_eff > 0.005)
+    # Helper to apply highlight-saturation-guarded reverse blend for any (a_map, w_vec)
+    def _invert_with_guard(a_map: np.ndarray, w_vec: np.ndarray) -> np.ndarray:
+        inv_m = 1.0 / np.maximum(1.0 - a_map, 1.0 - MAX_ALPHA_CLAMP)
+        r_out = (rgb_patch - a_map[..., None] * w_vec.reshape(1, 1, 3)) * inv_m[..., None]
+        if np.any((rgb_patch >= 246.0) & (a_map[..., None] > 0.005)):
+            for ci in range(3):
+                p_c = rgb_patch[..., ci]
+                r_c = r_out[..., ci]
+                s_c = surround_rgb[..., ci]
+                near_sat = (p_c >= 246.0) & (a_map > 0.005)
                 if not np.any(near_sat):
                     continue
                 sat_w = np.clip((p_c - 246.0) / 8.5, 0.0, 1.0)
                 surr_sat = np.clip((s_c - 242.0) / 12.0, 0.0, 1.0)
                 guard_floor = np.minimum(p_c, s_c) - 1.0
                 r_c = r_c * (1.0 - sat_w * surr_sat) + np.maximum(r_c, guard_floor) * (sat_w * surr_sat)
-                hard_clip = (p_c >= 253.5) & (a_eff > 0.04) & (s_c < 252.0)
+                hard_clip = (p_c >= 253.5) & (a_map > 0.04) & (s_c < 252.0)
                 if np.any(hard_clip):
                     clip_mix = np.clip((p_c - 252.5) / 2.5, 0.0, 1.0) * 0.72
                     r_c = np.where(hard_clip, r_c * (1.0 - clip_mix) + np.maximum(r_c, s_c) * clip_mix, r_c)
-                rec_c[..., c] = r_c
-        rec_c = np.clip(rec_c, 0.0, 255.0)
+                r_out[..., ci] = r_c
+        return np.clip(r_out, 0.0, 255.0)
 
-        y_orig_p = 0.2126 * rgb_patch[..., 0] + 0.7152 * rgb_patch[..., 1] + 0.0722 * rgb_patch[..., 2]
-        cm_eval = contour & (y_orig_p < 252.0)
+    rec = _invert_with_guard(a_eff, w_final)
+
+    # Variable peak-opacity branch for Classic Gemini / Imagen 3 marks (peak alpha ~0.45..0.78 instead of 0.305)
+    # Triggered when neutral white at fixed k=0.305 implies W > 272 (physically impossible white -> higher opacity k!)
+    y_orig_p = 0.2126 * rgb_patch[..., 0] + 0.7152 * rgb_patch[..., 1] + 0.0722 * rgb_patch[..., 2]
+    cm_eval = contour & (y_orig_p < 252.0)
+    if (not is_native_48) and a_max > 0.05 and len(active_idx) >= 2 and float(np.median(w_final[active_idx])) > 272.0 and np.count_nonzero(cm_eval) >= 16:
+        a_unit = np.clip(a_eff / a_max, 0.0, 1.0)
+        k_ch: List[float] = []
+        for ci in active_idx:
+            bg_c = float(ch_bg[ci])
+            if bg_c >= 225.0:
+                continue
+            pl_c = rgb_patch[..., ci]
+            sc_c = surround_rgb[..., ci]
+            core_v = core_mask & (pl_c < 252.5)
+            if np.count_nonzero(core_v) >= 16:
+                k_samples = (pl_c[core_v] - sc_c[core_v]) / (np.maximum(18.0, 253.5 - sc_c[core_v]) * np.maximum(a_unit[core_v], 0.25))
+                k_ch.append(float(np.median(k_samples)))
+            else:
+                k_ch.append(float((w_raw[ci] - bg_c) * a_max / max(18.0, 253.5 - bg_c)))
+        if len(k_ch) >= 2:
+            k_med = float(np.median(k_ch))
+            k_spread = float(np.max(k_ch) - np.min(k_ch))
+            # Strict neutral-white translucent range [0.37, 0.80] blocks opaque painted stars (k >= 0.90) & colored icons
+            if 0.37 <= k_med <= 0.80 and k_spread <= 0.14:
+                t_en_c = float(np.sum(tgx[cm_eval] ** 2 + tgy[cm_eval] ** 2)) + 1e-8
+                y_fit = 0.2126 * rec[..., 0] + 0.7152 * rec[..., 1] + 0.0722 * rec[..., 2]
+                fgx, fgy = _clip_grad_xy(*_sobel_xy(y_fit), 26.0)
+                e_best_v = float(np.sum(fgx[cm_eval] ** 2 + fgy[cm_eval] ** 2)) + 1e-8
+                surr_y_p = 0.2126 * surround_rgb[..., 0] + 0.7152 * surround_rgb[..., 1] + 0.0722 * surround_rgb[..., 2]
+                if np.any(core_mask):
+                    cb0 = float(np.median(y_fit[core_mask] - surr_y_p[core_mask]))
+                    e_best_v += (cb0 * cb0) * float(np.count_nonzero(cm_eval)) * 0.25
+
+                w_var = np.array([253.5, 253.5, 253.5], dtype=np.float32)
+                best_var = None
+                for dk in (-0.04, -0.02, 0.0, 0.02, 0.04):
+                    kt = float(np.clip(k_med + dk, 0.36, 0.82))
+                    at = np.clip(a_unit * kt, 0.0, MAX_ALPHA_CLAMP)
+                    rt = _invert_with_guard(at, w_var)
+                    yt = 0.2126 * rt[..., 0] + 0.7152 * rt[..., 1] + 0.0722 * rt[..., 2]
+                    vgx, vgy = _clip_grad_xy(*_sobel_xy(yt), 26.0)
+                    ev = float(np.sum(vgx[cm_eval] ** 2 + vgy[cm_eval] ** 2)) + 1e-8
+                    if np.any(core_mask):
+                        cbv = float(np.median(yt[core_mask] - surr_y_p[core_mask]))
+                        ev += (cbv * cbv) * float(np.count_nonzero(cm_eval)) * 0.25
+                    if ev < e_best_v * 0.94:
+                        e_best_v = ev
+                        best_var = (rt, at, w_var)
+                if best_var is not None:
+                    rec, a_eff, w_final = best_var[0], best_var[1], best_var[2].copy()
+
+    # Canonical neutral-white anchor guard (for standard ~0.305 alpha): prevents dark nearby borders from overshooting
+    if float(np.max(a_eff)) <= ALPHA_PEAK * 1.15 and float(np.max(np.abs(w_final - WM_WHITE))) > 10.0:
+        rec_c = _invert_with_guard(a_eff, np.array([WM_WHITE, WM_WHITE, WM_WHITE], dtype=np.float32))
         if np.count_nonzero(cm_eval) >= 16:
             t_en_c = float(np.sum(tgx[cm_eval] ** 2 + tgy[cm_eval] ** 2)) + 1e-8
             y_fit = 0.2126 * rec[..., 0] + 0.7152 * rec[..., 1] + 0.0722 * rec[..., 2]
@@ -927,7 +956,7 @@ def _refine_continuous_params(
 
         # Fast-exit on false peaks BEFORE fine search & continuous coordinate descent!
         if best_ncc < 0.30:
-            return best_x, best_y, best_sz, 0.0, 0.0, float(best_sz), 0.0, np.zeros((1, 1, 3), dtype=np.float32), (WM_WHITE, WM_WHITE, WM_WHITE)
+            return best_x, best_y, best_sz, 0.0, 0.0, float(best_sz), 0.0, np.zeros((1, 1, 3), dtype=np.float32), (WM_WHITE, WM_WHITE, WM_WHITE), ALPHA_PEAK
 
         anchor_x, anchor_y, anchor_sz = best_x, best_y, best_sz
         for sz_t in range(max(min_sz, anchor_sz - 2), min(max_sz, anchor_sz + 2) + 1):
@@ -990,9 +1019,11 @@ def _refine_continuous_params(
     cur_dx, cur_dy, cur_sz, cur_sig = 0.0, 0.0, float(best_sz), 0.0
     best_e, best_rec, best_wm, best_a = eval_objective(cur_dx, cur_dy, cur_sz, cur_sig)
 
-    if (best_e / e_before) <= 0.10:
+    # Only fast-skip continuous sub-pixel refinement on exact native-48 low-opacity marks; resized/high-opacity marks refine to sub-pixel!
+    early_thresh = 0.08 if (best_sz == 48 and float(np.max(best_a)) <= ALPHA_PEAK * 1.15) else 0.012
+    if (best_e / e_before) <= early_thresh:
         best_rec = _ycbcr_chroma_alpha_refine(rgb_patch, best_rec, best_a, best_wm, eb)
-        return best_x, best_y, best_sz, cur_dx, cur_dy, cur_sz, cur_sig, best_rec, best_wm
+        return best_x, best_y, best_sz, cur_dx, cur_dy, cur_sz, cur_sig, best_rec, best_wm, float(np.max(best_a))
 
     native_e = best_e
     for step_xy, step_sz, sig_grid in (
@@ -1049,7 +1080,7 @@ def _refine_continuous_params(
         best_e, best_rec, best_wm, best_a = eval_objective(0.0, 0.0, 48.0, 0.0)
 
     best_rec = _ycbcr_chroma_alpha_refine(rgb_patch, best_rec, best_a, best_wm, eb)
-    return best_x, best_y, best_sz, cur_dx, cur_dy, cur_sz, cur_sig, best_rec, best_wm
+    return best_x, best_y, best_sz, cur_dx, cur_dy, cur_sz, cur_sig, best_rec, best_wm, float(np.max(best_a))
 
 
 def _apply_contour_ringing_dampener(
@@ -1057,12 +1088,14 @@ def _apply_contour_ringing_dampener(
     alpha: np.ndarray,
     blur_sigma: float,
     edge_ratio: float,
+    peak_alpha: float = ALPHA_PEAK,
 ) -> np.ndarray:
-    if blur_sigma < 0.15 and edge_ratio < 0.16:
+    high_op = peak_alpha > ALPHA_PEAK * 1.18
+    if (not high_op) and blur_sigma < 0.15 and edge_ratio < 0.16:
         return rec_patch
 
     h, w = alpha.shape
-    a_norm = alpha / max(ALPHA_PEAK, 1e-5)
+    a_norm = alpha / max(float(np.max(alpha)), 1e-5)
     star = a_norm > 0.05
     dil1 = star.copy()
     dil1[1:, :] |= star[:-1, :]
@@ -1094,8 +1127,35 @@ def _apply_contour_ringing_dampener(
     band_grad = float(np.median(gmag[contour_band]))
     excess = band_grad / bg_grad
 
-    if excess < 1.15 and blur_sigma < 0.25 and edge_ratio < 0.22:
+    if (not high_op) and excess < 1.15 and blur_sigma < 0.25 and edge_ratio < 0.22:
         return rec_patch
+
+    # For high-opacity resized/JPEG marks (e.g. classic Gemini k~0.50), interpolate the 1.5px transition rim from clean non-rim neighbors!
+    if high_op:
+        rim_core = (a_norm > 0.015) & (a_norm < 0.92)
+        rim = rim_core | contour_band
+        rim_d = rim.copy()
+        rim_d[1:, :] |= rim[:-1, :]
+        rim_d[:-1, :] |= rim[1:, :]
+        rim_d[:, 1:] |= rim[:, :-1]
+        rim_d[:, :-1] |= rim[:, 1:]
+        valid_f = (~rim_d).astype(np.float32)
+        pv = np.pad(valid_f, 3, mode="edge")
+        pr = np.pad(rec_patch, ((3, 3), (3, 3), (0, 0)), mode="edge")
+        num = np.zeros_like(rec_patch)
+        den = np.zeros((h, w, 1), dtype=np.float32)
+        for dy in range(-3, 4):
+            for dx in range(-3, 4):
+                if dx == 0 and dy == 0:
+                    continue
+                wt = 1.0 / (dx * dx + dy * dy)
+                v_nb = pv[3 + dy : 3 + dy + h, 3 + dx : 3 + dx + w][..., None] * wt
+                num += pr[3 + dy : 3 + dy + h, 3 + dx : 3 + dx + w] * v_nb
+                den += v_nb
+        interp = num / np.maximum(den, 1e-6)
+        out = rec_patch.copy()
+        out[rim_d] = rec_patch[rim_d] * 0.12 + interp[rim_d] * 0.88
+        return np.clip(out, 0.0, 255.0)
 
     strength = float(np.clip(0.32 * max(0.0, excess - 0.85) + 0.25 * min(1.0, blur_sigma), 0.18, 0.62))
 
@@ -1141,7 +1201,7 @@ def _verify_and_extract_removal(
 ) -> Tuple[Optional[dict], float]:
     """Refine candidate and run strict physical proof gates (returns (removal_payload, grad_ncc_before))."""
     is_canon_48 = is_canon and csz0 == 48
-    bx, by, bsz, dx_f, dy_f, sz_f, sig_f, rec_pad, wm_rgb = _refine_continuous_params(
+    bx, by, bsz, dx_f, dy_f, sz_f, sig_f, rec_pad, wm_rgb, peak_alpha = _refine_continuous_params(
         rgb_arr, luma, cx0, cy0, csz0, is_canon_48
     )
     if rec_pad.shape[0] < 4:
@@ -1313,7 +1373,7 @@ def _verify_and_extract_removal(
         if (rgb_e_a / rgb_e_b) > 0.72:
             return None, grad_ncc_before
 
-    rec_final_pad = _apply_contour_ringing_dampener(rec_pad, alpha_ref, sig_f, edge_ratio)
+    rec_final_pad = _apply_contour_ringing_dampener(rec_pad, alpha_ref, sig_f, edge_ratio, peak_alpha=peak_alpha)
 
     rec_luma_final = (
         0.2126 * rec_final_pad[..., 0]
