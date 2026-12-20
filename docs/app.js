@@ -1,6 +1,6 @@
-import { inspectBrowserFile, processBrowserFile } from './engine.js?v=8';
-import { TRANSLATIONS } from './i18n.js?v=8';
-import { buildZipBlob } from './zip.js?v=8';
+import { inspectBrowserFile, processBrowserFile } from './engine.js?v=9';
+import { TRANSLATIONS } from './i18n.js?v=9';
+import { buildZipBlob } from './zip.js?v=9';
 
 const isDesktop = () => Boolean(window.pywebview && window.pywebview.api);
 const webSessionId = 's_' + Math.random().toString(36).slice(2, 10);
@@ -19,7 +19,7 @@ function getWorker() {
   if (!canUseWorker()) return null;
   if (!workerInstance) {
     try {
-      workerInstance = new Worker('./worker.js?v=8', { type: 'module' });
+      workerInstance = new Worker('./worker.js?v=9', { type: 'module' });
       workerInstance.onmessage = (e) => {
         const { id, ok, outputBuffer, outputMime, report, error } = e.data;
         const job = workerPending.get(id);

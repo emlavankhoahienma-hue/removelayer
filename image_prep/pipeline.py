@@ -269,11 +269,12 @@ def process_single_image(
 
             # If generous headroom exists, step up strength (up to 2 times) to maximize conditioning safely (R7)
             th = preset.thresholds
+            hr_ratio = 0.84 if preset.key == "strong" else 0.76
             has_headroom = (
                 metrics.ssim >= th.min_ssim + 0.004
-                and metrics.flat_delta_e_p99 <= th.max_flat_delta_e_p99 * 0.72
-                and metrics.delta_e_mean <= th.max_delta_e_mean * 0.72
-                and metrics.delta_e_max <= th.max_delta_e_max * 0.78
+                and metrics.flat_delta_e_p99 <= th.max_flat_delta_e_p99 * hr_ratio
+                and metrics.delta_e_mean <= th.max_delta_e_mean * hr_ratio
+                and metrics.delta_e_max <= th.max_delta_e_max * 0.82
             )
             if (step_up_count < 2) and has_headroom and (strength_scale * 1.28 <= preset.max_strength_scale):
                 step_up_count += 1

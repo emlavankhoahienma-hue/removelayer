@@ -1092,21 +1092,21 @@ function buildAdaptiveParams(profile, preset, strengthScale, flatGuard, detailGu
   const fg = Math.max(0.35, flatGuard);
   const dg = Math.max(1.0, detailGuard);
 
-  let baseWarp = 0.72, dprS = 0.83, dprY = 0.74, dprC = 0.88;
-  let epsY = 26.0, epsC = 54.0, gmixY = 0.64, gmixC = 0.86, edgeLock = 0.78;
-  let ny = 0.40, nc = 0.30, dith = 0.38;
-  let cyF = 1.40, cyT = 5.60, ccF = 0.62, ccT = 2.50;
+  let baseWarp = 0.95, dprS = 0.80, dprY = 0.80, dprC = 0.92;
+  let epsY = 34.0, epsC = 72.0, gmixY = 0.72, gmixC = 0.90, edgeLock = 0.82;
+  let ny = 0.52, nc = 0.40, dith = 0.42;
+  let cyF = 1.40, cyT = 6.60, ccF = 0.62, ccT = 2.95;
 
   if (pk === 'high_fidelity') {
-    baseWarp = 0.36; dprS = 0.91; dprY = 0.50; dprC = 0.72;
-    epsY = 13.0; epsC = 26.0; gmixY = 0.42; gmixC = 0.68; edgeLock = 0.70;
-    ny = 0.24; nc = 0.16; dith = 0.26;
-    cyF = 0.85; cyT = 3.20; ccF = 0.36; ccT = 1.45;
+    baseWarp = 0.42; dprS = 0.90; dprY = 0.56; dprC = 0.78;
+    epsY = 15.0; epsC = 32.0; gmixY = 0.48; gmixC = 0.74; edgeLock = 0.76;
+    ny = 0.28; nc = 0.20; dith = 0.28;
+    cyF = 0.85; cyT = 3.40; ccF = 0.36; ccT = 1.55;
   } else if (pk === 'strong') {
-    baseWarp = 1.25; dprS = 0.74; dprY = 0.88; dprC = 0.96;
-    epsY = 46.0; epsC = 96.0; gmixY = 0.80; gmixC = 0.94; edgeLock = 0.84;
-    ny = 0.62; nc = 0.46; dith = 0.52;
-    cyF = 2.15; cyT = 8.80; ccF = 0.96; ccT = 3.90;
+    baseWarp = 1.65; dprS = 0.70; dprY = 0.92; dprC = 0.98;
+    epsY = 58.0; epsC = 128.0; gmixY = 0.86; gmixC = 0.96; edgeLock = 0.88;
+    ny = 0.82; nc = 0.64; dith = 0.58;
+    cyF = 2.15; cyT = 10.50; ccF = 0.96; ccT = 4.60;
   }
 
   const resFactor = Math.max(0.90, Math.min(1.22, 0.90 + 0.10 * Math.log1p(profile.megapixels)));
@@ -1230,9 +1230,9 @@ function fastGuidedFilterPlane(plane, w, h, radius, eps, outBuf) {
   return outBuf;
 }
 
-function downUpPlaneSmooth(src, w, h, scale, outBuf) {
-  const nw = Math.max(16, Math.round(w * scale));
-  const nh = Math.max(16, Math.round(h * scale));
+function downUpPlaneSmooth(src, w, h, scaleX, outBuf, scaleY = scaleX) {
+  const nw = Math.max(16, Math.round(w * scaleX));
+  const nh = Math.max(16, Math.round(h * scaleY));
   const small = new Float32Array(nw * nh);
   const sxRatio = w / nw;
   const syRatio = h / nh;
@@ -1490,16 +1490,19 @@ function conditionPixelsStreaming(ref, outRgba, params, presetKey) {
   }
 
   const sc1 = new Float32Array(n);
+  // Keep warped luminance reference so Stage 4 edge-lock preserves Stage 1 elastic phase shift!
+  const yWarped = new Float32Array(Y);
 
-  // Stage 2: YCbCr Coring Detail-Preserving Micro-Resample (DPR)
+  // Stage 2: Anisotropic YCbCr Coring Detail-Preserving Micro-Resample (non-harmonic x/y ratios!)
   if (params.dpr_scale < 0.985 && Math.min(W, H) >= 48 && (params.dpr_mix_y > 0.02 || params.dpr_mix_c > 0.02)) {
-    const tauY = 2.4 + 2.8 * Math.min(1.3, params.strength_scale);
+    const tauY = 2.8 + 3.2 * Math.min(1.35, params.strength_scale);
     const tauY2 = tauY * tauY;
-    const tauC2 = (tauY * 1.55) * (tauY * 1.55);
+    const tauC2 = (tauY * 1.65) * (tauY * 1.65);
+    const dprSy = Math.max(0.62, params.dpr_scale * 0.94);
 
     const applyDpr = (plane, tau2, restore, mixBase, flatBase) => {
       if (mixBase <= 0.02) return;
-      downUpPlaneSmooth(plane, W, H, params.dpr_scale, sc1);
+      downUpPlaneSmooth(plane, W, H, params.dpr_scale, sc1, dprSy);
       for (let y = 0; y < H; y++) {
         const bty = bTaperY[y], r = y * W;
         for (let x = 0; x < W; x++) {
@@ -1514,12 +1517,12 @@ function conditionPixelsStreaming(ref, outRgba, params, presetKey) {
         }
       }
     };
-    applyDpr(Y, tauY2, 1.06, params.dpr_mix_y, 0.32);
-    applyDpr(Cb, tauC2, 1.00, params.dpr_mix_c, 0.45);
-    applyDpr(Cr, tauC2, 1.00, params.dpr_mix_c, 0.45);
+    applyDpr(Y, tauY2, 1.08, params.dpr_mix_y, 0.32);
+    applyDpr(Cb, tauC2, 1.00, params.dpr_mix_c, 0.48);
+    applyDpr(Cr, tauC2, 1.00, params.dpr_mix_c, 0.48);
   }
 
-  // Stage 3: Fast Guided Filter Carrier Scrub (Kaiming He 2x subsampled -> 4x faster, zero edge blur!)
+  // Stage 3: Fast Guided Filter + Mid-Band (4..14px) Low-Amplitude Carrier Coring (2x subsampled DoG -> <15ms!)
   if (params.filter_mix > 0.02) {
     fastGuidedFilterPlane(Y, W, H, 2, params.guided_eps_y, sc1);
     for (let y = 0; y < H; y++) {
@@ -1527,45 +1530,83 @@ function conditionPixelsStreaming(ref, outRgba, params, presetKey) {
       for (let x = 0; x < W; x++) {
         const i = r + x;
         const bt = bty < bTaperX[x] ? bty : bTaperX[x];
-        const m = params.filter_mix * (0.35 + 0.65 * actFull[i]) * bt;
+        const m = params.filter_mix * (0.38 + 0.62 * actFull[i]) * bt;
         Y[i] = Y[i] * (1 - m) + sc1[i] * m;
       }
     }
   }
   if (params.guided_mix_c > 0.02) {
     for (const pl of [Cb, Cr]) {
-      fastGuidedFilterPlane(pl, W, H, 4, params.guided_eps_c * 1.4, sc1);
+      fastGuidedFilterPlane(pl, W, H, 5, params.guided_eps_c * 1.5, sc1);
       for (let y = 0; y < H; y++) {
         const bty = bTaperY[y], r = y * W;
         for (let x = 0; x < W; x++) {
           const i = r + x;
           const bt = bty < bTaperX[x] ? bty : bTaperX[x];
-          const m = params.guided_mix_c * (0.50 + 0.50 * actFull[i]) * bt;
+          const m = params.guided_mix_c * (0.52 + 0.48 * actFull[i]) * bt;
           pl[i] = pl[i] * (1 - m) + sc1[i] * m;
         }
       }
     }
   }
 
-  // Stage 4: Crisp Structural Edge Detail Lock (zero-alloc 3x3 fused pass, restores sharp edges |hp| > 5!)
+  // Fast 2x-subsampled Mid-Band DoG Carrier Coring (4..14px spatial band)
+  if (params.filter_mix >= 0.20 && W >= 32 && H >= 32) {
+    const sw = W >> 1, sh = H >> 1, sn = sw * sh;
+    const sub = new Float32Array(sn), tmpS = new Float32Array(sn), lpA = new Float32Array(sn), lpB = new Float32Array(sn);
+    const scX = (sw - 1) / Math.max(1, W - 1), scY = (sh - 1) / Math.max(1, H - 1);
+    const scrubMid = (plane, rLo, rHi, tau, gain, isChroma) => {
+      for (let y = 0; y < sh; y++) {
+        const r0 = (y * 2) * W, r1 = (y * 2 + 1) * W, dr = y * sw;
+        for (let x = 0; x < sw; x++) {
+          const x2 = x * 2;
+          sub[dr + x] = 0.25 * (plane[r0 + x2] + plane[r0 + x2 + 1] + plane[r1 + x2] + plane[r1 + x2 + 1]);
+        }
+      }
+      fastBoxBlurInPlace(sub, tmpS, lpA, sw, sh, rLo);
+      fastBoxBlurInPlace(sub, tmpS, lpB, sw, sh, rHi);
+      for (let i = 0; i < sn; i++) lpA[i] -= lpB[i];
+      const tau2 = tau * tau;
+      for (let y = 0; y < H; y++) {
+        const bty = bTaperY[y], r = y * W;
+        const fyF = y * scY, y0 = fyF | 0, y1 = y0 + 1 < sh ? y0 + 1 : y0, fy = fyF - y0, ofy = 1 - fy;
+        const sr0 = y0 * sw, sr1 = y1 * sw;
+        for (let x = 0; x < W; x++) {
+          const fxF = x * scX, x0 = fxF | 0, x1 = x0 + 1 < sw ? x0 + 1 : x0, fx = fxF - x0;
+          const mid = (lpA[sr0 + x0] * (1 - fx) + lpA[sr0 + x1] * fx) * ofy + (lpA[sr1 + x0] * (1 - fx) + lpA[sr1 + x1] * fx) * fy;
+          const i = r + x;
+          const bt = bty < bTaperX[x] ? bty : bTaperX[x];
+          const m2 = mid * mid;
+          const wt = isChroma ? ((0.25 + 0.75 * actFull[i]) * lumaGuard[i] * bt) : (actFull[i] * bt);
+          plane[i] -= mid * (tau2 / (m2 + tau2)) * gain * wt;
+        }
+      }
+    };
+    const tmY = 3.2 + 2.8 * Math.min(1.3, params.strength_scale);
+    const tmC = 4.2 + 3.6 * Math.min(1.3, params.strength_scale);
+    scrubMid(Y, 1, 3, tmY, 0.58 * params.filter_mix, false);
+    scrubMid(Cb, 1, 4, tmC, 0.68 * params.guided_mix_c, true);
+    scrubMid(Cr, 1, 4, tmC, 0.68 * params.guided_mix_c, true);
+  }
+
+  // Stage 4: Crisp Structural Edge Detail Lock anchored to WARPED luminance (keeps edges razor-sharp WITHOUT canceling Stage 1 warp!)
   if (params.edge_lock > 0.05 && W >= 3 && H >= 3) {
     const lock = params.edge_lock;
     const inv9 = 1 / 9;
-    // Store Y before updating so 3x3 reads clean un-mutated Y into sc1
     sc1.set(Y);
     for (let y = 1; y < H - 1; y++) {
       const bty = bTaperY[y];
       const rm = (y - 1) * W, r0 = y * W, rp = (y + 1) * W;
       for (let x = 1; x < W - 1; x++) {
         const i = r0 + x;
-        const lp0 = (
-          Y0[rm + x - 1] + Y0[rm + x] + Y0[rm + x + 1] +
-          Y0[r0 + x - 1] + Y0[r0 + x] + Y0[r0 + x + 1] +
-          Y0[rp + x - 1] + Y0[rp + x] + Y0[rp + x + 1]
+        const lpRef = (
+          yWarped[rm + x - 1] + yWarped[rm + x] + yWarped[rm + x + 1] +
+          yWarped[r0 + x - 1] + yWarped[r0 + x] + yWarped[r0 + x + 1] +
+          yWarped[rp + x - 1] + yWarped[rp + x] + yWarped[rp + x + 1]
         ) * inv9;
-        const hp0 = Y0[i] - lp0;
-        const hp02 = hp0 * hp0;
-        if (hp02 > 1.5) {
+        const hpRef = yWarped[i] - lpRef;
+        const hpRef2 = hpRef * hpRef;
+        if (hpRef2 > 1.5) {
           const lpN = (
             sc1[rm + x - 1] + sc1[rm + x] + sc1[rm + x + 1] +
             sc1[r0 + x - 1] + sc1[r0 + x] + sc1[r0 + x + 1] +
@@ -1573,7 +1614,7 @@ function conditionPixelsStreaming(ref, outRgba, params, presetKey) {
           ) * inv9;
           const hpN = sc1[i] - lpN;
           const bt = bty < bTaperX[x] ? bty : bTaperX[x];
-          Y[i] += lock * (hp02 / (hp02 + 30.0)) * (hp0 - hpN) * actFull[i] * bt;
+          Y[i] += lock * (hpRef2 / (hpRef2 + 34.0)) * (hpRef - hpN) * actFull[i] * bt;
         }
       }
     }

@@ -245,35 +245,35 @@ def build_adaptive_params(
 
     # Base preset profiles calibrated to pass strict Q1-Q5 while maximizing multi-band carrier disruption
     if pk == "high_fidelity":
-        base_warp = 0.36
-        dpr_s = 0.91
-        dpr_y, dpr_c = 0.50, 0.72
-        eps_y, eps_c = 13.0, 26.0
-        gmix_y, gmix_c = 0.42, 0.68
-        edge_lock = 0.70
-        ny, nc, dith = 0.24, 0.16, 0.26
-        cy_f, cy_t = 0.85, 3.20
-        cc_f, cc_t = 0.36, 1.45
+        base_warp = 0.42
+        dpr_s = 0.90
+        dpr_y, dpr_c = 0.56, 0.78
+        eps_y, eps_c = 15.0, 32.0
+        gmix_y, gmix_c = 0.48, 0.74
+        edge_lock = 0.76
+        ny, nc, dith = 0.28, 0.20, 0.28
+        cy_f, cy_t = 0.85, 3.40
+        cc_f, cc_t = 0.36, 1.55
     elif pk == "strong":
-        base_warp = 1.25
-        dpr_s = 0.74
-        dpr_y, dpr_c = 0.88, 0.96
-        eps_y, eps_c = 46.0, 96.0
-        gmix_y, gmix_c = 0.80, 0.94
-        edge_lock = 0.84
-        ny, nc, dith = 0.62, 0.46, 0.52
-        cy_f, cy_t = 2.15, 8.80
-        cc_f, cc_t = 0.96, 3.90
+        base_warp = 1.65
+        dpr_s = 0.70
+        dpr_y, dpr_c = 0.92, 0.98
+        eps_y, eps_c = 58.0, 128.0
+        gmix_y, gmix_c = 0.86, 0.96
+        edge_lock = 0.88
+        ny, nc, dith = 0.82, 0.64, 0.58
+        cy_f, cy_t = 2.15, 10.50
+        cc_f, cc_t = 0.96, 4.60
     else:  # balanced (or custom)
-        base_warp = 0.72
-        dpr_s = 0.83
-        dpr_y, dpr_c = 0.74, 0.88
-        eps_y, eps_c = 26.0, 54.0
-        gmix_y, gmix_c = 0.64, 0.86
-        edge_lock = 0.78
-        ny, nc, dith = 0.40, 0.30, 0.38
-        cy_f, cy_t = 1.40, 5.60
-        cc_f, cc_t = 0.62, 2.50
+        base_warp = 0.95
+        dpr_s = 0.80
+        dpr_y, dpr_c = 0.80, 0.92
+        eps_y, eps_c = 34.0, 72.0
+        gmix_y, gmix_c = 0.72, 0.90
+        edge_lock = 0.82
+        ny, nc, dith = 0.52, 0.40, 0.42
+        cy_f, cy_t = 1.40, 6.60
+        cc_f, cc_t = 0.62, 2.95
 
     res_factor = float(np.clip(0.90 + 0.10 * np.log1p(profile.megapixels), 0.90, 1.22))
 
@@ -452,7 +452,7 @@ def _condition_float_array(
     seed = _derive_deterministic_seed(
         np.clip(arr, 0, 255).astype(np.uint8),
         preset_key,
-        f"v6|{params.strength_scale:.4f}|{params.flat_floor:.4f}|{params.filter_mix:.4f}|{params.dpr_scale:.3f}",
+        f"v9|{params.strength_scale:.4f}|{params.flat_floor:.4f}|{params.filter_mix:.4f}|{params.dpr_scale:.3f}",
     )
     rng = np.random.default_rng(seed)
 
@@ -462,8 +462,9 @@ def _condition_float_array(
     b_taper = np.minimum(np.clip(by_i / 6.0, 0.0, 1.0)[:, None], np.clip(bx_i / 6.0, 0.0, 1.0)[None, :]).astype(np.float32)
 
     orig_luma = _extract_luma(arr)
+    luma_guard = np.clip((orig_luma - 28.0) / 48.0, 0.0, 1.0).astype(np.float32)
 
-    # Stage 1: Gradient-budgeted smooth 7-mode elastic cubic warp
+    # Stage 1: Gradient-budgeted smooth 7-mode elastic cubic warp + differential chroma phase offset
     dx, dy = _build_smooth_warp_field(h, w, params.warp_px, activity_map, orig_luma, rng, caps)
     warped = _apply_micro_warp(arr, dx, dy, caps)
     w_cap = params.cap_y_flat + params.cap_y_tex * activity_map
@@ -474,66 +475,89 @@ def _condition_float_array(
     if is_rgb:
         ycc0 = _rgb_to_ycbcr(arr[..., :3])
         ycc = _rgb_to_ycbcr(work[..., :3])
+        # Differential chroma elastic warp (decorrelates cross-channel RGB phase, invisible to human vision!)
+        if params.warp_px >= 0.25:
+            dxc, dyc = _build_smooth_warp_field(h, w, params.warp_px * 0.55, activity_map, orig_luma, rng, caps)
+            c_mod = (activity_map * luma_guard * b_taper).astype(np.float32)
+            cb_w = _apply_micro_warp(ycc[..., 1], dxc * c_mod, dyc * c_mod, caps)
+            cr_w = _apply_micro_warp(ycc[..., 2], -dyc * c_mod, dxc * c_mod, caps)
+            ycc[..., 1] = cb_w
+            ycc[..., 2] = cr_w
+        ycc_warped_y = ycc[..., 0].copy()
     else:
         ycc0 = arr.astype(np.float32, copy=False)
         ycc = work.astype(np.float32, copy=False)
+        ycc_warped_y = ycc.copy()
 
-    # Stage 2: YCbCr Coring Detail-Preserving Micro-Resample (DPR)
+    # Stage 2: Anisotropic YCbCr Coring Detail-Preserving Micro-Resample (non-harmonic x/y ratios!)
     if params.dpr_scale < 0.985 and min(h, w) >= 48 and (params.dpr_mix_y > 0.02 or params.dpr_mix_c > 0.02):
         nw = max(16, int(round(w * params.dpr_scale)))
-        nh = max(16, int(round(h * params.dpr_scale)))
+        nh = max(16, int(round(h * max(0.62, params.dpr_scale * 0.94))))
         low = _resize_float_plane(_resize_float_plane(ycc, nw, nh, caps, down=True), w, h, caps, down=False)
         detail = ycc - low
-        tau_y = 2.4 + 2.8 * min(1.3, params.strength_scale)
-        tau_c = tau_y * 1.55
+        tau_y = 2.8 + 3.2 * min(1.35, params.strength_scale)
+        tau_c = tau_y * 1.65
         if is_rgb:
             tau = np.array([tau_y, tau_c, tau_c], dtype=np.float32).reshape(1, 1, 3)
             w_edge = (detail * detail) / (detail * detail + tau * tau)
-            restore = np.array([1.06, 1.0, 1.0], dtype=np.float32).reshape(1, 1, 3)
+            restore = np.array([1.08, 1.0, 1.0], dtype=np.float32).reshape(1, 1, 3)
             dpr = low + restore * w_edge * detail
-            # Stronger scrub where activity allows; protect quietest flat areas gently via flat_floor
             flat_wt = np.clip(0.32 + 0.68 * activity_map, 0.25, 1.0)
             my_d = (params.dpr_mix_y * flat_wt * b_taper).astype(np.float32)
-            mc_d = (params.dpr_mix_c * (0.45 + 0.55 * activity_map) * b_taper).astype(np.float32)
+            mc_d = (params.dpr_mix_c * (0.48 + 0.52 * activity_map) * b_taper).astype(np.float32)
             ycc[..., 0] = ycc[..., 0] * (1.0 - my_d) + dpr[..., 0] * my_d
             ycc[..., 1] = ycc[..., 1] * (1.0 - mc_d) + dpr[..., 1] * mc_d
             ycc[..., 2] = ycc[..., 2] * (1.0 - mc_d) + dpr[..., 2] * mc_d
         else:
             w_edge = (detail * detail) / (detail * detail + tau_y * tau_y)
-            dpr = low + 1.06 * w_edge * detail
+            dpr = low + 1.08 * w_edge * detail
             my_d = (params.dpr_mix_y * (0.32 + 0.68 * activity_map) * b_taper).astype(np.float32)
             ycc = ycc * (1.0 - my_d) + dpr * my_d
 
-    # Stage 3: O(1) Edge-Preserving Guided Filter Carrier Scrub (Y r=2, Cb/Cr r=4)
+    # Stage 3: O(1) Edge-Preserving Guided Filter + Mid-Band (4..14px) Low-Amplitude Carrier Coring
     if params.filter_mix > 0.02 or params.guided_mix_c > 0.02:
         if is_rgb:
             gf_y = _guided_filter(ycc, 2, np.array([params.guided_eps_y, params.guided_eps_c, params.guided_eps_c], dtype=np.float32), caps)
-            gf_c = _guided_filter(ycc, 4, np.array([params.guided_eps_y, params.guided_eps_c * 1.4, params.guided_eps_c * 1.4], dtype=np.float32), caps)
-            my_g = (params.filter_mix * (0.35 + 0.65 * activity_map) * b_taper).astype(np.float32)
-            mc_g = (params.guided_mix_c * (0.50 + 0.50 * activity_map) * b_taper).astype(np.float32)
+            gf_c = _guided_filter(ycc, 5, np.array([params.guided_eps_y, params.guided_eps_c * 1.5, params.guided_eps_c * 1.5], dtype=np.float32), caps)
+            my_g = (params.filter_mix * (0.38 + 0.62 * activity_map) * b_taper).astype(np.float32)
+            mc_g = (params.guided_mix_c * (0.52 + 0.48 * activity_map) * b_taper).astype(np.float32)
             ycc[..., 0] = ycc[..., 0] * (1.0 - my_g) + gf_y[..., 0] * my_g
             ycc[..., 1] = ycc[..., 1] * (1.0 - mc_g) + gf_c[..., 1] * mc_g
             ycc[..., 2] = ycc[..., 2] * (1.0 - mc_g) + gf_c[..., 2] * mc_g
+
+            # Mid-frequency DoG carrier coring (4..14px spatial band: suppresses low-amp mid-band carriers without touching DC or sharp edges!)
+            if params.filter_mix >= 0.20:
+                lp2_y = _box_filter_fast(ycc[..., 0], 2, caps)
+                lp6_y = _box_filter_fast(ycc[..., 0], 6, caps)
+                mid_y = lp2_y - lp6_y
+                tm_y = 3.2 + 2.8 * min(1.3, params.strength_scale)
+                keep_y = (mid_y * mid_y) / (mid_y * mid_y + tm_y * tm_y)
+                ycc[..., 0] -= (mid_y * (1.0 - keep_y)) * (0.58 * params.filter_mix * activity_map * b_taper)
+
+                tm_c = 4.2 + 3.6 * min(1.3, params.strength_scale)
+                c_mid_wt = (0.68 * params.guided_mix_c * (0.25 + 0.75 * activity_map) * luma_guard * b_taper).astype(np.float32)
+                for ch_i in (1, 2):
+                    mid_c = _box_filter_fast(ycc[..., ch_i], 2, caps) - _box_filter_fast(ycc[..., ch_i], 7, caps)
+                    keep_c = (mid_c * mid_c) / (mid_c * mid_c + tm_c * tm_c)
+                    ycc[..., ch_i] -= (mid_c * (1.0 - keep_c)) * c_mid_wt
         else:
             gf_y = _guided_filter(ycc, 2, params.guided_eps_y, caps)
-            my_g = (params.filter_mix * (0.35 + 0.65 * activity_map) * b_taper).astype(np.float32)
+            my_g = (params.filter_mix * (0.38 + 0.62 * activity_map) * b_taper).astype(np.float32)
             ycc = ycc * (1.0 - my_g) + gf_y * my_g
 
-    # Stage 4: Crisp Structural Edge Detail Lock (restores real sharp edges |hp| > 5, ZERO bệt ảnh!)
+    # Stage 4: Crisp Structural Edge Detail Lock anchored to WARPED luminance (keeps hair/lines sharp WITHOUT canceling Stage 1 warp!)
     if params.edge_lock > 0.05:
-        y0_pl = ycc0[..., 0] if is_rgb else ycc0
         yn_pl = ycc[..., 0] if is_rgb else ycc
-        hp_orig = y0_pl - gaussian_blur_2d(y0_pl, 1.2, use_scipy=caps.has_scipy, use_opencv=caps.has_opencv)
+        hp_ref = ycc_warped_y - gaussian_blur_2d(ycc_warped_y, 1.2, use_scipy=caps.has_scipy, use_opencv=caps.has_opencv)
         hp_now = yn_pl - gaussian_blur_2d(yn_pl, 1.2, use_scipy=caps.has_scipy, use_opencv=caps.has_opencv)
-        real_edge = (hp_orig * hp_orig) / (hp_orig * hp_orig + 30.0)
-        delta_lock = params.edge_lock * real_edge * (hp_orig - hp_now) * activity_map * b_taper
+        real_edge = (hp_ref * hp_ref) / (hp_ref * hp_ref + 34.0)
+        delta_lock = params.edge_lock * real_edge * (hp_ref - hp_now) * activity_map * b_taper
         if is_rgb:
             ycc[..., 0] += delta_lock
         else:
             ycc += delta_lock
 
     # Stage 5: Perceptually-masked multi-scale Y + Cb/Cr decorrelation + TPDF blue-noise dither
-    luma_guard = np.clip((orig_luma - 28.0) / 48.0, 0.0, 1.0).astype(np.float32)
     spatial_y = (params.flat_floor + (1.0 - params.flat_floor) * activity_map) * b_taper
 
     if params.spectral_amp > 1e-4:
