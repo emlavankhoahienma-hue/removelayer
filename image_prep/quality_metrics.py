@@ -162,8 +162,17 @@ _SRGB_TO_LIN_LUT = np.where(
 ).astype(np.float32)
 
 
-def _rgb_to_lab(rgb: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Vectorized sRGB [0..255] -> CIE L*a*b* (D65) using precomputed LUT."""
+def _rgb_to_lab(rgb: np.ndarray, use_opencv: bool = False) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Vectorized sRGB [0..255] -> CIE L*a*b* (D65) using fast OpenCV float32 SIMD or precomputed LUT."""
+    if use_opencv:
+        try:
+            import cv2
+
+            lab = cv2.cvtColor(np.clip(rgb * (1.0 / 255.0), 0.0, 1.0).astype(np.float32), cv2.COLOR_RGB2LAB)
+            return lab[..., 0].copy(), lab[..., 1].copy(), lab[..., 2].copy()
+        except Exception:
+            pass
+
     idx = np.clip(np.rint(rgb), 0, 255).astype(np.uint8)
     linear = _SRGB_TO_LIN_LUT[idx]
 
@@ -308,7 +317,7 @@ def prepare_reference(orig_img: Image.Image, caps: EngineCapabilities) -> Refere
     use_opencv = caps.has_opencv
     orig_rgb = _image_to_rgb_float(orig_img)
     orig_luma = _rgb_to_luma(orig_rgb)
-    L1, a1, b1 = _rgb_to_lab(orig_rgb)
+    L1, a1, b1 = _rgb_to_lab(orig_rgb, use_opencv=use_opencv)
     texture_energy, flat_mask, texture_mask = compute_texture_and_flat_masks(
         orig_luma, use_scipy=use_scipy, use_opencv=use_opencv
     )
@@ -452,7 +461,7 @@ def compute_quality_metrics(
     ssim = min(ssim_y, ssim_rgb)
 
     # Q2: Global CIEDE2000
-    L2, a2, b2 = _rgb_to_lab(proc_rgb)
+    L2, a2, b2 = _rgb_to_lab(proc_rgb, use_opencv=use_opencv)
     de_map = ciede2000_from_lab(ref.L1, ref.a1, ref.b1, L2, a2, b2)
     delta_e_mean = float(np.mean(de_map))
     delta_e_p99 = float(np.percentile(de_map, 99.0))

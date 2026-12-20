@@ -196,6 +196,7 @@ def process_single_image(
 
     attempts: List[AttemptRecord] = []
     best_passing_bytes: Optional[bytes] = None
+    best_passing_img: Optional[Image.Image] = None
     best_passing_params: Optional[ConditioningParams] = None
     best_passing_gate: Optional[QualityGateResult] = None
     best_passing_after: Optional[InspectionReport] = None
@@ -205,7 +206,8 @@ def process_single_image(
     flat_guard = 1.0
     detail_guard = 1.0
     current_jpeg_quality = preset.jpeg_quality
-    tried_step_up = False
+    step_up_count = 0
+    is_lossless_fmt = target_format in ("PNG", "BMP")
 
     for attempt_idx in range(1, max_attempts + 1):
         params = build_adaptive_params(
@@ -224,66 +226,68 @@ def process_single_image(
             caps=caps,
         )
 
-        # R2, R3, R5: Encode and run post-encode binary container sanitizer
-        candidate_bytes = encode_image_clean(
-            conditioned_img,
-            target_format=target_format,
-            icc_profile=before_report.icc_profile,
-            dpi=before_report.dpi,
-            jpeg_quality=current_jpeg_quality,
-            webp_lossless=webp_lossless,
-        )
+        # For lossless PNG/BMP, pixels are bit-identical before & after encoding: evaluate QA directly
+        # during calibration attempts, then encode + container-sanitize + verify the final winning bytes (R2, A7).
+        if is_lossless_fmt:
+            decoded_candidate = conditioned_img
+            candidate_bytes = None
+            after_candidate = None
+            meta_clean = (decoded_candidate.mode == orig_oriented.mode) and (decoded_candidate.size == orig_oriented.size)
+        else:
+            candidate_bytes = encode_image_clean(
+                conditioned_img,
+                target_format=target_format,
+                icc_profile=before_report.icc_profile,
+                dpi=before_report.dpi,
+                jpeg_quality=current_jpeg_quality,
+                webp_lossless=webp_lossless,
+            )
+            with Image.open(io.BytesIO(candidate_bytes)) as dec:
+                dec.load()
+                decoded_candidate = dec.copy()
+            after_candidate = inspect_image_bytes(
+                candidate_bytes, filename=out_path.name, path_str=str(out_path)
+            )
+            mode_ok = decoded_candidate.mode == orig_oriented.mode
+            size_ok = decoded_candidate.size == orig_oriented.size
+            icc_ok = (before_report.icc_profile is None) or (after_candidate.icc_profile == before_report.icc_profile)
+            meta_clean = after_candidate.is_clean and mode_ok and size_ok and icc_ok
 
-        # Evaluate quality metrics on the FINAL encoded & sanitized bytes (Q1-Q5)
-        with Image.open(io.BytesIO(candidate_bytes)) as dec:
-            dec.load()
-            decoded_candidate = dec.copy()
-
-        after_candidate = inspect_image_bytes(
-            candidate_bytes, filename=out_path.name, path_str=str(out_path)
-        )
         metrics = compute_quality_metrics(base_img, decoded_candidate, caps, ref_cache=ref_cache)
         gate = evaluate_quality_gate(metrics, preset.thresholds)
         last_gate = gate
-
-        mode_ok = decoded_candidate.mode == orig_oriented.mode
-        size_ok = decoded_candidate.size == orig_oriented.size
-        icc_ok = (before_report.icc_profile is None) or (after_candidate.icc_profile == before_report.icc_profile)
-        meta_clean = after_candidate.is_clean and mode_ok and size_ok and icc_ok
 
         attempts.append(AttemptRecord(attempt=attempt_idx, params=params, gate=gate, metadata_clean=meta_clean))
 
         if gate.passed and meta_clean:
             if (best_passing_params is None) or (params.strength_scale > best_passing_params.strength_scale):
                 best_passing_bytes = candidate_bytes
+                best_passing_img = conditioned_img if is_lossless_fmt else None
                 best_passing_params = params
                 best_passing_gate = gate
                 best_passing_after = after_candidate
 
-            # If rich headroom exists on attempt 1, probe a stronger adaptive setting once (R7)
+            # If generous headroom exists, step up strength (up to 2 times) to maximize conditioning safely (R7)
             th = preset.thresholds
             has_headroom = (
                 metrics.ssim >= th.min_ssim + 0.004
-                and metrics.flat_delta_e_p99 <= th.max_flat_delta_e_p99 * 0.65
-                and metrics.delta_e_mean <= th.max_delta_e_mean * 0.65
-                and metrics.delta_e_max <= th.max_delta_e_max * 0.75
+                and metrics.flat_delta_e_p99 <= th.max_flat_delta_e_p99 * 0.72
+                and metrics.delta_e_mean <= th.max_delta_e_mean * 0.72
+                and metrics.delta_e_max <= th.max_delta_e_max * 0.78
             )
-            if (not tried_step_up) and has_headroom and (strength_scale * 1.35 <= preset.max_strength_scale):
-                tried_step_up = True
-                strength_scale = min(preset.max_strength_scale, strength_scale * 1.35)
+            if (step_up_count < 2) and has_headroom and (strength_scale * 1.28 <= preset.max_strength_scale):
+                step_up_count += 1
+                strength_scale = min(preset.max_strength_scale, strength_scale * 1.28)
                 continue
             break
 
-        # If we already found a passing candidate and a step-up probe failed, keep best passing!
-        if best_passing_bytes is not None:
+        if best_passing_params is not None:
             break
 
-        # Analyze failure causes and adapt parameters for next attempt (R7)
         failed_names = {f["metric"] for f in gate.failed_checks}
         if failed_names == {"signal_rms_diff"}:
-            # Signal change was below minimum floor -> increase conditioning gently
-            strength_scale = min(preset.max_strength_scale * 1.5, strength_scale * 1.45)
-            flat_guard = max(0.55, flat_guard * 0.78)
+            strength_scale = min(preset.max_strength_scale * 1.6, strength_scale * 1.45)
+            flat_guard = max(0.35, flat_guard * 0.68)
         else:
             if target_format == "JPEG" and current_jpeg_quality < 98 and (
                 failed_names & {"delta_e_max", "delta_e_p99", "flat_delta_e_max", "border_delta_e_p99"}
@@ -296,16 +300,35 @@ def process_single_image(
                 "flat_noise_delta",
                 "flat_banding_index",
             }:
-                flat_guard *= 1.65
-                strength_scale *= 0.72
-            elif "texture_detail_retention" in failed_names:
-                detail_guard *= 2.2
+                flat_guard *= 1.55
                 strength_scale *= 0.78
+            elif "texture_detail_retention" in failed_names:
+                detail_guard *= 2.0
+                strength_scale *= 0.82
             else:
-                strength_scale *= 0.65
+                strength_scale *= 0.74
 
             if strength_scale < 0.08:
                 break
+
+    # Encode & container-sanitize the winning lossless PNG/BMP candidate once and verify final encoded bytes (R2, A7)
+    if is_lossless_fmt and best_passing_img is not None and best_passing_bytes is None:
+        final_bytes = encode_image_clean(
+            best_passing_img,
+            target_format=target_format,
+            icc_profile=before_report.icc_profile,
+            dpi=before_report.dpi,
+            jpeg_quality=current_jpeg_quality,
+            webp_lossless=webp_lossless,
+        )
+        final_ins = inspect_image_bytes(final_bytes, filename=out_path.name, path_str=str(out_path))
+        icc_ok = (before_report.icc_profile is None) or (final_ins.icc_profile == before_report.icc_profile)
+        if final_ins.is_clean and icc_ok and (final_ins.width, final_ins.height) == orig_oriented.size:
+            best_passing_bytes = final_bytes
+            best_passing_after = final_ins
+        else:
+            best_passing_bytes = None
+            best_passing_after = None
 
     notes: List[str] = []
 

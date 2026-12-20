@@ -1,4 +1,4 @@
-"""Verify Python v5 vs JS (docs/engine.js) v5 parity on user image + held-out hard cases."""
+"""Verify Python v6 vs JS (docs/engine.js) v6 full-image watermark parity + speed + 0 FP."""
 
 from __future__ import annotations
 
@@ -16,8 +16,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from image_prep.corner_mark_cleaner import detect_and_remove_corner_mark
+from tests.benchmark_v5_hard_cases import make_synthetic_scene, stamp_watermark
 
-OUT_DIR = Path(r"C:\Users\admin\.gemini\antigravity\brain\4721b92f-230b-4974-a560-0c6aa309b5bb\v5_verification")
+OUT_DIR = Path(r"C:\Users\admin\.gemini\antigravity\brain\4721b92f-230b-4974-a560-0c6aa309b5bb\v6_verification")
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 ENGINE_JS = (REPO_ROOT / "docs" / "engine.js").as_posix()
 
@@ -55,36 +56,39 @@ def run_js(im: Image.Image) -> tuple[Image.Image, dict, int]:
 
 
 def main() -> None:
-    p0 = Path(r"C:\Users\admin\Downloads\oo09g1Ov_400x400.jpg_cd4bfb4c.png")
-    im0 = Image.open(p0).convert("RGBA")
-    w, h = im0.size
+    bg = make_synthetic_scene(1280, 960, seed=888, style="dark_forest")
+    cases = [
+        ("top_left_arb", [(85, 72, 54.0)]),
+        ("dead_center_72", [(604, 444, 72.0)]),
+        ("two_mark_collage", [(110, 120, 48.0), (1120, 810, 56.0)]),
+        ("clean_full_check", []),
+    ]
+    for name, marks in cases:
+        arr = bg.copy()
+        for x, y, sz in marks:
+            arr, _ = stamp_watermark(arr, x, y, size=sz)
+        im = Image.fromarray(arr)
+        t0 = time.perf_counter()
+        out_p, rp = detect_and_remove_corner_mark(im)
+        mp = int((time.perf_counter() - t0) * 1000)
+        out_j, rj, mj = run_js(im)
+        diff = int(np.max(np.abs(np.asarray(out_p.convert("RGB"), dtype=np.int16) - np.asarray(out_j.convert("RGB"), dtype=np.int16))))
+        print(f"{name:20s} | Py({mp:4d}ms) cnt={rp.removed_count} {list(rp.all_bboxes)} | JS({mj:4d}ms) cnt={rj.get('removed_count')} {rj.get('all_bboxes')} | maxDiff={diff}")
 
-    t0 = time.perf_counter()
-    out_py, res_py = detect_and_remove_corner_mark(im0)
-    py_ms = int(round((time.perf_counter() - t0) * 1000))
-    print(f"Python v5 ({py_ms}ms):", res_py.to_dict())
-
-    out_js, res_js, js_ms = run_js(im0)
-    print(f"JS v5     ({js_ms}ms):", res_js)
-
-    a_py = np.asarray(out_py, dtype=np.int16)
-    a_js = np.asarray(out_js, dtype=np.int16)
-    diff = np.abs(a_py - a_js)
-    print(f"Parity Py vs JS on oo09: max_diff={int(diff.max())}, mean_diff={float(diff.mean()):.5f}, alpha_diff={int(diff[...,3].max())}")
-
-    x, y, sz, _ = res_js["bbox"]
-    pad = 45
-    box = (max(0, x - pad), max(0, y - pad), min(w, x + sz + pad), min(h, y + sz + pad))
-    c0 = im0.convert("RGB").crop(box)
-    c1 = out_py.convert("RGB").crop(box)
-    c2 = out_js.convert("RGB").crop(box)
-    comp = Image.new("RGB", (c0.width * 3 + 16, c0.height), (24, 24, 24))
-    comp.paste(c0, (0, 0))
-    comp.paste(c1, (c0.width + 8, 0))
-    comp.paste(c2, (c0.width * 2 + 16, 0))
-    comp.save(OUT_DIR / "oo09_before_py_js.png")
-    out_js.save(OUT_DIR / "oo09_cleaned_v5.png")
-    print("Saved visual comparison:", OUT_DIR / "oo09_before_py_js.png")
+    im_oo = Image.open(r"C:\Users\admin\Downloads\oo09g1Ov_400x400.jpg_cd4bfb4c.png").convert("RGBA")
+    for tag, img_t in [
+        ("oo09_orig", im_oo),
+        ("oo09_flipped_bl", im_oo.transpose(Image.Transpose.FLIP_LEFT_RIGHT)),
+    ]:
+        t0 = time.perf_counter()
+        out_p, rp = detect_and_remove_corner_mark(img_t)
+        mp = int((time.perf_counter() - t0) * 1000)
+        out_j, rj, mj = run_js(img_t)
+        diff = int(np.max(np.abs(np.asarray(out_p, dtype=np.int16) - np.asarray(out_j, dtype=np.int16))))
+        print(f"{tag:20s} | Py({mp:4d}ms) cnt={rp.removed_count} {list(rp.all_bboxes)} | JS({mj:4d}ms) cnt={rj.get('removed_count')} {rj.get('all_bboxes')} | maxDiff={diff}")
+        if tag == "oo09_orig":
+            out_j2, rj2, mj2 = run_js(out_j)
+            print(f"oo09_clean_js_fp     | JS({mj2:4d}ms) removed={rj2.get('removed')} cnt={rj2.get('removed_count')} (MUST BE False)")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,15 @@
-"""Per-image content-adaptive pixel signal conditioning (R6, R7, C6, A4, A6)."""
+"""Per-image content-adaptive detail-preserving multi-domain pixel signal conditioning (v6, R6, R7, C6, A4, A6).
+
+5-Stage Architecture (preserves razor-sharp edges/details with zero smudging or banding):
+  1. Gradient-budgeted smooth 7-mode elastic cubic phase warp (zero border displacement).
+  2. YCbCr Coring Detail-Preserving Micro-Resample (DPR): scrubs low-amplitude hidden carrier
+     while preserving high-contrast edges via smooth quadratic coring.
+  3. O(1) Edge-Preserving Guided Filter carrier scrub on Y (r=2) and Cb/Cr (r=4).
+  4. Crisp Structural Edge Detail Lock: restores real high-contrast structural edges (|hp| > 5)
+     so fine hair/lines/foliage stay sharp (zero 'bệt ảnh'), never restoring low-amplitude carriers.
+  5. Multi-scale Y + Cb/Cr smooth replacement texture + TPDF blue-noise dither + percentile-anchored
+     YCbCr perceptual soft-cap and 6px smooth border taper.
+"""
 
 from __future__ import annotations
 
@@ -25,6 +36,7 @@ class ImageContentProfile:
     edge_ratio: float
     dynamic_range: float
     content_class: str  # "smooth_gradient", "mixed_scene", "detailed_texture"
+    flat_tex_floor: float = 1.35
 
     def to_dict(self) -> dict:
         return {
@@ -49,6 +61,19 @@ class ConditioningParams:
     filter_mix: float
     flat_floor: float
     chroma_ratio: float
+    dpr_scale: float = 0.86
+    dpr_mix_y: float = 0.65
+    dpr_mix_c: float = 0.85
+    guided_eps_y: float = 20.0
+    guided_eps_c: float = 46.0
+    guided_mix_c: float = 0.82
+    edge_lock: float = 0.72
+    cap_y_flat: float = 1.45
+    cap_y_tex: float = 5.60
+    cap_c_flat: float = 0.65
+    cap_c_tex: float = 2.65
+    flat_tex_floor: float = 1.35
+    tex_p90: float = 6.0
 
     def to_dict(self) -> dict:
         return {
@@ -59,6 +84,9 @@ class ConditioningParams:
             "filter_mix": round(self.filter_mix, 4),
             "flat_floor": round(self.flat_floor, 4),
             "chroma_ratio": round(self.chroma_ratio, 4),
+            "dpr_scale": round(self.dpr_scale, 3),
+            "guided_mix_c": round(self.guided_mix_c, 3),
+            "edge_lock": round(self.edge_lock, 3),
         }
 
 
@@ -66,6 +94,84 @@ def _extract_luma(arr: np.ndarray) -> np.ndarray:
     if arr.ndim == 2:
         return arr.astype(np.float32)
     return (0.2126 * arr[..., 0] + 0.7152 * arr[..., 1] + 0.0722 * arr[..., 2]).astype(np.float32)
+
+
+def _rgb_to_ycbcr(rgb: np.ndarray) -> np.ndarray:
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    y = 0.299 * r + 0.587 * g + 0.114 * b
+    cb = -0.168736 * r - 0.331264 * g + 0.5 * b
+    cr = 0.5 * r - 0.418688 * g - 0.081312 * b
+    return np.stack([y, cb, cr], axis=-1).astype(np.float32)
+
+
+def _ycbcr_to_rgb(ycc: np.ndarray) -> np.ndarray:
+    y, cb, cr = ycc[..., 0], ycc[..., 1], ycc[..., 2]
+    r = y + 1.402 * cr
+    g = y - 0.344136 * cb - 0.714136 * cr
+    b = y + 1.772 * cb
+    return np.stack([r, g, b], axis=-1).astype(np.float32)
+
+
+def _box_filter_fast(arr: np.ndarray, radius: int, caps: EngineCapabilities) -> np.ndarray:
+    """O(1)-per-pixel separable box filter (OpenCV SIMD in Enhanced tier, pure-NumPy cumsum in Core tier)."""
+    r = max(1, int(radius))
+    if caps.has_opencv:
+        import cv2
+
+        k = (2 * r + 1, 2 * r + 1)
+        return cv2.boxFilter(arr.astype(np.float32, copy=False), -1, k, borderType=cv2.BORDER_REFLECT_101)
+
+    a = arr.astype(np.float32, copy=False)
+    ksize = float(2 * r + 1)
+    # Horizontal O(1) cumsum pass
+    pad_x = np.pad(a, ((0, 0), (r, r)) if a.ndim == 2 else ((0, 0), (r, r), (0, 0)), mode="reflect")
+    csx = np.cumsum(pad_x, axis=1, dtype=np.float64)
+    w = a.shape[1]
+    tmp = np.empty_like(a, dtype=np.float32)
+    tmp[:, 0] = (csx[:, 2 * r] / ksize).astype(np.float32)
+    if w > 1:
+        tmp[:, 1:] = ((csx[:, 2 * r + 1 : 2 * r + w] - csx[:, 0 : w - 1]) / ksize).astype(np.float32)
+    # Vertical O(1) cumsum pass
+    pad_y = np.pad(tmp, ((r, r), (0, 0)) if a.ndim == 2 else ((r, r), (0, 0), (0, 0)), mode="reflect")
+    csy = np.cumsum(pad_y, axis=0, dtype=np.float64)
+    h = a.shape[0]
+    out = np.empty_like(a, dtype=np.float32)
+    out[0, :] = (csy[2 * r, :] / ksize).astype(np.float32)
+    if h > 1:
+        out[1:, :] = ((csy[2 * r + 1 : 2 * r + h, :] - csy[0 : h - 1, :]) / ksize).astype(np.float32)
+    return out
+
+
+def _guided_filter(img: np.ndarray, radius: int, eps: float | np.ndarray, caps: EngineCapabilities) -> np.ndarray:
+    """He et al. O(1) edge-preserving Guided Filter: scrubs low-variance carriers while keeping real edges sharp."""
+    mI = _box_filter_fast(img, radius, caps)
+    mII = _box_filter_fast(img * img, radius, caps)
+    vI = np.maximum(mII - mI * mI, 0.0)
+    if isinstance(eps, np.ndarray):
+        eps_b = eps.reshape(1, 1, -1) if img.ndim == 3 else float(eps[0])
+    else:
+        eps_b = float(eps)
+    a = vI / (vI + eps_b)
+    b = (1.0 - a) * mI
+    ma = _box_filter_fast(a, radius, caps)
+    mb = _box_filter_fast(b, radius, caps)
+    return (ma * img + mb).astype(np.float32)
+
+
+def _resize_float_plane(plane: np.ndarray, dst_w: int, dst_h: int, caps: EngineCapabilities, down: bool) -> np.ndarray:
+    if caps.has_opencv:
+        import cv2
+
+        interp = cv2.INTER_AREA if down else cv2.INTER_CUBIC
+        return cv2.resize(plane.astype(np.float32, copy=False), (dst_w, dst_h), interpolation=interp)
+    resamp = Image.Resampling.BILINEAR if down else Image.Resampling.BICUBIC
+    if plane.ndim == 2:
+        return np.array(Image.fromarray(plane.astype(np.float32), mode="F").resize((dst_w, dst_h), resample=resamp), dtype=np.float32)
+    chans = [
+        np.array(Image.fromarray(plane[..., c].astype(np.float32), mode="F").resize((dst_w, dst_h), resample=resamp), dtype=np.float32)
+        for c in range(plane.shape[2])
+    ]
+    return np.stack(chans, axis=-1)
 
 
 def analyze_image_profile(
@@ -84,6 +190,7 @@ def analyze_image_profile(
     tex_sample = texture_energy[::2, ::2]
     texture_median = float(np.median(tex_sample))
     texture_p90 = float(np.percentile(tex_sample, 90.0))
+    flat_tex_floor = max(1.35, float(np.percentile(tex_sample, 13.0)))
 
     gx = np.zeros_like(luma)
     gy = np.zeros_like(luma)
@@ -101,11 +208,11 @@ def analyze_image_profile(
     else:
         content_class = "mixed_scene"
 
-    # Smooth continuous activity map: 0 in flat/smooth regions, approaching 1 in textured areas
-    # Heavy Gaussian smoothing guarantees zero visible seams between flat and textured regions (Q4)
-    norm_tex = np.clip((texture_energy - 1.10) / 5.5, 0.0, 1.0)
-    raw_activity = np.tanh(1.6 * norm_tex).astype(np.float32)
-    activity_map = gaussian_blur_2d(raw_activity, sigma=4.0, use_scipy=caps.has_scipy, use_opencv=caps.has_opencv)
+    # Percentile-anchored smooth continuous activity map: 0 on the quietest flat regions even in dense forests!
+    span = max(2.8, texture_p90 - flat_tex_floor)
+    norm_tex = np.clip((texture_energy - flat_tex_floor * 0.92) / span, 0.0, 1.0)
+    raw_activity = np.tanh(1.65 * norm_tex).astype(np.float32)
+    activity_map = gaussian_blur_2d(raw_activity, sigma=3.8, use_scipy=caps.has_scipy, use_opencv=caps.has_opencv)
     activity_map = np.clip(activity_map, 0.0, 1.0)
 
     profile = ImageContentProfile(
@@ -118,6 +225,7 @@ def analyze_image_profile(
         edge_ratio=edge_ratio,
         dynamic_range=dynamic_range,
         content_class=content_class,
+        flat_tex_floor=flat_tex_floor,
     )
     return profile, activity_map
 
@@ -129,68 +237,107 @@ def build_adaptive_params(
     flat_guard_boost: float = 1.0,
     detail_guard_boost: float = 1.0,
 ) -> ConditioningParams:
-    """Compute per-image adaptive parameters derived from image content + preset (R7, R8)."""
-    # Content-driven multipliers: smooth images get tight flat protection & gentle smooth warp;
-    # richly textured images safely absorb stronger mid/high-frequency conditioning.
-    tex_factor = float(np.clip(0.65 + 0.10 * profile.texture_p90, 0.60, 1.45))
-    res_factor = float(np.clip(0.85 + 0.12 * np.log1p(profile.megapixels), 0.85, 1.25))
+    """Compute per-image adaptive v6 multi-domain parameters derived from image content + preset (R7, R8)."""
+    pk = preset.key
+    s = float(strength_scale)
+    fg = max(0.35, float(flat_guard_boost))
+    dg = max(1.0, float(detail_guard_boost))
+
+    # Base preset profiles calibrated to pass strict Q1-Q5 while maximizing multi-band carrier disruption
+    if pk == "high_fidelity":
+        base_warp = 0.36
+        dpr_s = 0.91
+        dpr_y, dpr_c = 0.50, 0.72
+        eps_y, eps_c = 13.0, 26.0
+        gmix_y, gmix_c = 0.42, 0.68
+        edge_lock = 0.70
+        ny, nc, dith = 0.24, 0.16, 0.26
+        cy_f, cy_t = 0.85, 3.20
+        cc_f, cc_t = 0.36, 1.45
+    elif pk == "strong":
+        base_warp = 1.25
+        dpr_s = 0.74
+        dpr_y, dpr_c = 0.88, 0.96
+        eps_y, eps_c = 46.0, 96.0
+        gmix_y, gmix_c = 0.80, 0.94
+        edge_lock = 0.84
+        ny, nc, dith = 0.62, 0.46, 0.52
+        cy_f, cy_t = 2.15, 8.80
+        cc_f, cc_t = 0.96, 3.90
+    else:  # balanced (or custom)
+        base_warp = 0.72
+        dpr_s = 0.83
+        dpr_y, dpr_c = 0.74, 0.88
+        eps_y, eps_c = 26.0, 54.0
+        gmix_y, gmix_c = 0.64, 0.86
+        edge_lock = 0.78
+        ny, nc, dith = 0.40, 0.30, 0.38
+        cy_f, cy_t = 1.40, 5.60
+        cc_f, cc_t = 0.62, 2.50
+
+    res_factor = float(np.clip(0.90 + 0.10 * np.log1p(profile.megapixels), 0.90, 1.22))
 
     if profile.content_class == "smooth_gradient":
-        warp_mult = 0.80
-        spec_mult = 0.54
-        dither_mult = 0.60
-        filter_mult = 0.0  # never blur smooth gradients
-        base_flat_floor = 0.40
-        chroma_ratio = 0.10
+        # Pure smooth gradients: keep subtle warp + smooth multi-scale dither, disable aggressive DPR/guided blur
+        dpr_s = 0.96
+        dpr_y *= 0.25
+        dpr_c *= 0.45
+        gmix_y *= 0.20
+        gmix_c *= 0.40
+        base_warp *= 0.65
+        ny *= 0.88
+        nc *= 0.45
+        dith *= 1.25
+        base_flat_floor = 0.56
     elif profile.content_class == "detailed_texture":
-        warp_mult = 1.10
-        spec_mult = 1.18 * tex_factor
-        dither_mult = 1.10 * tex_factor
-        filter_mult = 0.65  # protect fine texture detail retention
+        # Dense texture photos (foliage/fabric): protect quietest 10% flat_mask tightly while scrubbing textured detail
+        cy_f *= 0.82
+        cc_f *= 0.78
+        edge_lock = min(0.92, edge_lock * 1.08)
         base_flat_floor = 0.14
-        chroma_ratio = 0.24
     else:
-        warp_mult = 0.95
-        spec_mult = 0.95 * tex_factor
-        dither_mult = 0.92 * tex_factor
-        filter_mult = 0.90
         base_flat_floor = 0.16
-        chroma_ratio = 0.20
 
-    # When flat_guard_boost > 1, tighten flat-region perturbations specifically
-    flat_floor = float(np.clip(base_flat_floor / max(flat_guard_boost, 1.0), 0.04, 0.50))
-    # When detail_guard_boost > 1, suppress smoothing filter to preserve crisp texture detail
-    filter_mix = float(
-        np.clip(
-            preset.base_filter_mix * filter_mult * strength_scale / max(detail_guard_boost, 1.0),
-            0.0,
-            0.25,
-        )
-    )
+    flat_floor = float(np.clip(base_flat_floor / fg, 0.04, 0.90))
+    # Detail guard tightens DPR/guided on Y and boosts structural edge lock if texture_detail_retention ever dipped
+    dpr_scale_eff = float(np.clip(1.0 - (1.0 - dpr_s) * min(1.35, s) / np.sqrt(dg), 0.66, 0.97))
+    dpr_y_eff = float(np.clip(dpr_y * min(1.25, s) / np.sqrt(dg), 0.0, 0.96))
+    dpr_c_eff = float(np.clip(dpr_c * min(1.25, s), 0.0, 0.98))
+    gmix_y_eff = float(np.clip(gmix_y * min(1.25, s) / np.sqrt(dg), 0.0, 0.90))
+    gmix_c_eff = float(np.clip(gmix_c * min(1.25, s), 0.0, 0.97))
+    edge_lock_eff = float(np.clip(edge_lock * (1.0 + 0.12 * (dg - 1.0)), 0.45, 0.96))
 
-    warp_px = float(np.clip(preset.base_warp_px * warp_mult * res_factor * strength_scale, 0.04, 1.25))
-    spectral_amp = float(
-        np.clip(preset.base_spectral_amp * spec_mult * strength_scale / np.sqrt(max(flat_guard_boost, 1.0)), 0.10, 5.5)
-    )
-    dither_amp = float(
-        np.clip(preset.base_dither_amp * dither_mult * strength_scale / max(flat_guard_boost, 1.0), 0.08, 3.2)
-    )
+    warp_px = float(np.clip(base_warp * res_factor * s / np.sqrt(fg), 0.06, 2.20))
+    spectral_amp = float(np.clip(ny * s / np.sqrt(fg), 0.08, 2.50))
+    dither_amp = float(np.clip(dith * s / fg, 0.06, 1.60))
+    chroma_ratio = float(np.clip((nc / max(ny, 0.05)) * (1.0 / np.sqrt(fg)), 0.10, 1.20))
 
     return ConditioningParams(
-        strength_scale=strength_scale,
+        strength_scale=s,
         warp_px=warp_px,
         spectral_amp=spectral_amp,
         dither_amp=dither_amp,
-        filter_mix=filter_mix,
+        filter_mix=gmix_y_eff,
         flat_floor=flat_floor,
         chroma_ratio=chroma_ratio,
+        dpr_scale=dpr_scale_eff,
+        dpr_mix_y=dpr_y_eff,
+        dpr_mix_c=dpr_c_eff,
+        guided_eps_y=float(eps_y * min(1.35, s)),
+        guided_eps_c=float(eps_c * min(1.35, s)),
+        guided_mix_c=gmix_c_eff,
+        edge_lock=edge_lock_eff,
+        cap_y_flat=float(cy_f * min(1.25, s) / fg),
+        cap_y_tex=float(cy_t * min(1.35, s)),
+        cap_c_flat=float(cc_f * min(1.25, s) / fg),
+        cap_c_tex=float(cc_t * min(1.35, s)),
+        flat_tex_floor=profile.flat_tex_floor,
+        tex_p90=profile.texture_p90,
     )
 
 
 def _derive_deterministic_seed(arr: np.ndarray, preset_key: str, tag: str) -> int:
-    """Deterministic seed from image pixels + preset + stage (guarantees A6 reproducibility)."""
     h = hashlib.sha256()
-    # Sample evenly so hashing 4K images is instant yet sensitive to exact pixels
     flat = np.ascontiguousarray(arr).view(np.uint8)
     step = max(1, flat.size // 65536)
     h.update(flat[::step].tobytes())
@@ -207,36 +354,29 @@ def _build_smooth_warp_field(
     rng: np.random.Generator,
     caps: EngineCapabilities,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Construct zero-boundary, edge-guarded continuous sub-pixel displacement field (Q4: zero dark borders/seams/edge shift)."""
+    """Gradient-budgeted zero-boundary 7-mode smooth elastic displacement field."""
     ys = np.linspace(0.0, 1.0, h, dtype=np.float32)
     xs = np.linspace(0.0, 1.0, w, dtype=np.float32)
+    border_window = np.sqrt(np.maximum(np.outer(np.sin(np.pi * ys), np.sin(np.pi * xs)), 0.0)).astype(np.float32)
 
-    # Smooth boundary taper goes strictly to 0 at all 4 image edges
-    win_y = np.sin(np.pi * ys)
-    win_x = np.sin(np.pi * xs)
-    border_window = np.sqrt(np.maximum(np.outer(win_y, win_x), 0.0)).astype(np.float32)
-
-    # Smooth edge guard: attenuate warp across steep high-contrast edges to prevent edge shifts & ΔE spikes (Q2, Q4)
     gx = np.zeros_like(luma, dtype=np.float32)
     gy = np.zeros_like(luma, dtype=np.float32)
     gx[:, 1:-1] = 0.5 * (luma[:, 2:] - luma[:, :-2])
     gy[1:-1, :] = 0.5 * (luma[2:, :] - luma[:-2, :])
     grad = np.sqrt(gx * gx + gy * gy)
-    edge_guard = (1.0 / (1.0 + (grad / 10.0) ** 2)).astype(np.float32)
-    edge_guard = gaussian_blur_2d(edge_guard, sigma=2.0, use_scipy=caps.has_scipy, use_opencv=caps.has_opencv)
+    edge_guard = (1.0 / (1.0 + (grad / 9.5) ** 2)).astype(np.float32)
+    edge_guard = gaussian_blur_2d(edge_guard, sigma=1.8, use_scipy=caps.has_scipy, use_opencv=caps.has_opencv)
 
     dx = np.zeros((h, w), dtype=np.float32)
     dy = np.zeros((h, w), dtype=np.float32)
 
-    # Low-frequency smooth harmonic sum -> completely continuous, zero seams, zero banding
-    n_modes = 5
+    n_modes = 7
     for _ in range(n_modes):
-        fx = float(rng.uniform(1.2, 4.2))
-        fy = float(rng.uniform(1.2, 4.2))
+        fx = float(rng.uniform(1.0, 5.2))
+        fy = float(rng.uniform(1.0, 5.2))
         ph_x = float(rng.uniform(0.0, 2.0 * np.pi))
         ph_y = float(rng.uniform(0.0, 2.0 * np.pi))
         weight = float(rng.uniform(0.5, 1.0)) / n_modes
-        # Separable trig identities: sin(a+b), cos(a-b) as outer products (same field, O(W+H) trig calls)
         ax = (2.0 * np.pi * fx * xs + ph_x).astype(np.float32)
         by = (2.0 * np.pi * fy * ys).astype(np.float32)
         dx += weight * (np.outer(np.cos(by), np.sin(ax)) + np.outer(np.sin(by), np.cos(ax)))
@@ -244,258 +384,60 @@ def _build_smooth_warp_field(
         dy_b = (2.0 * np.pi * fx * ys).astype(np.float32)
         dy += weight * (np.outer(np.cos(dy_b), np.cos(cx)) + np.outer(np.sin(dy_b), np.sin(cx)))
 
-    # Normalize field RMS to 1.0 before applying amp_px
     mag = float(np.sqrt(np.mean(dx * dx + dy * dy)) + 1e-6)
     dx = (dx / mag) * amp_px
     dy = (dy / mag) * amp_px
 
-    mod = (0.35 + 0.65 * activity_map) * border_window * edge_guard
+    mod = (0.42 + 0.58 * activity_map) * border_window * edge_guard
     return (dx * mod).astype(np.float32), (dy * mod).astype(np.float32)
 
 
 def _remap_numpy_bilinear(arr: np.ndarray, map_x: np.ndarray, map_y: np.ndarray) -> np.ndarray:
-    """Pure NumPy float32 reflect-bounded bilinear resampling (Core tier, C6/A4)."""
     h, w = arr.shape[:2]
     mx = np.clip(map_x, 0.0, float(w - 1))
     my = np.clip(map_y, 0.0, float(h - 1))
-
     x0 = np.floor(mx).astype(np.int32)
     y0 = np.floor(my).astype(np.int32)
     x1 = np.minimum(x0 + 1, w - 1)
     y1 = np.minimum(y0 + 1, h - 1)
-
     wx = (mx - x0).astype(np.float32)
     wy = (my - y0).astype(np.float32)
-
     if arr.ndim == 3:
         wx = wx[..., None]
         wy = wy[..., None]
-
     top = arr[y0, x0] * (1.0 - wx) + arr[y0, x1] * wx
     bot = arr[y1, x0] * (1.0 - wx) + arr[y1, x1] * wx
     return (top * (1.0 - wy) + bot * wy).astype(np.float32)
 
 
-def _apply_micro_warp(
-    arr: np.ndarray,
-    dx: np.ndarray,
-    dy: np.ndarray,
-    caps: EngineCapabilities,
-) -> np.ndarray:
+def _apply_micro_warp(arr: np.ndarray, dx: np.ndarray, dy: np.ndarray, caps: EngineCapabilities) -> np.ndarray:
     h, w = arr.shape[:2]
-    base_y, base_x = np.meshgrid(
-        np.arange(h, dtype=np.float32),
-        np.arange(w, dtype=np.float32),
-        indexing="ij",
-    )
+    base_y, base_x = np.meshgrid(np.arange(h, dtype=np.float32), np.arange(w, dtype=np.float32), indexing="ij")
     map_x = base_x + dx
     map_y = base_y + dy
-
     if caps.has_opencv:
         import cv2
 
-        return cv2.remap(
-            arr.astype(np.float32),
-            map_x,
-            map_y,
-            interpolation=cv2.INTER_CUBIC,
-            borderMode=cv2.BORDER_REFLECT_101,
-        )
+        return cv2.remap(arr.astype(np.float32), map_x, map_y, interpolation=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT_101)
     return _remap_numpy_bilinear(arr, map_x, map_y)
 
 
-def _apply_spectral_conditioning(
-    luma: np.ndarray,
-    amp: float,
-    activity_map: np.ndarray,
-    flat_floor: float,
-    rng: np.random.Generator,
-    caps: EngineCapabilities,
-) -> np.ndarray:
-    """Full-frame radial mid/high-frequency spectral perturbation (zero block seams, zero DC/low-freq drift)."""
-    h, w = luma.shape
-    if amp <= 1e-4 or h < 8 or w < 8:
-        return np.zeros_like(luma, dtype=np.float32)
+def _multiscale_smooth_noise(h: int, w: int, rng: np.random.Generator, caps: EngineCapabilities) -> np.ndarray:
+    acc = np.zeros((h, w), dtype=np.float32)
+    for scale, wt in ((2, 0.42), (4, 0.35), (8, 0.25)):
+        gh = max(2, h // scale)
+        gw = max(2, w // scale)
+        g = rng.standard_normal((gh, gw), dtype=np.float32)
+        if caps.has_opencv:
+            import cv2
 
-    if caps.has_scipy:
-        from scipy.fft import dctn, idctn
-
-        coeff = dctn(luma.astype(np.float32), type=2, norm="ortho")
-        fy = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
-        fx = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]
-        radius = np.sqrt(fx * fx + fy * fy)
-
-        # Bandpass envelope: strictly 0 on DC and low frequencies (r < 0.14), smooth peak on mid/high band
-        band = np.clip((radius - 0.14) / 0.18, 0.0, 1.0) * np.clip((1.15 - radius) / 0.25, 0.0, 1.0)
-        band = (band * band).astype(np.float32)
-
-        # Deterministic zero-mean multiplicative + additive spectral perturbation
-        phase_noise = rng.standard_normal((h, w), dtype=np.float32)
-        delta_coeff = band * (0.045 * coeff * phase_noise + phase_noise)
-        delta_spatial = idctn(delta_coeff, type=2, norm="ortho").astype(np.float32)
-    else:
-        # Core tier: pure NumPy 2D real FFT (full-frame continuous, zero seams)
-        spec = np.fft.rfft2(luma.astype(np.float32))
-        fy = np.abs(np.fft.fftfreq(h, d=1.0)).astype(np.float32)[:, None] * 2.0
-        fx = np.fft.rfftfreq(w, d=1.0).astype(np.float32)[None, :] * 2.0
-        radius = np.sqrt(fx * fx + fy * fy)
-
-        band = np.clip((radius - 0.14) / 0.18, 0.0, 1.0) * np.clip((1.15 - radius) / 0.25, 0.0, 1.0)
-        band = (band * band).astype(np.float32)
-
-        sh, sw = spec.shape
-        n_real = rng.standard_normal((sh, sw), dtype=np.float32)
-        n_imag = rng.standard_normal((sh, sw), dtype=np.float32)
-        c_noise = n_real + 1j * n_imag
-        delta_spec = band * (0.035 * np.abs(spec) * np.exp(1j * rng.uniform(-np.pi, np.pi, (sh, sw))) + c_noise)
-        delta_spec[0, 0] = 0.0
-        delta_spatial = np.fft.irfft2(delta_spec, s=(h, w)).astype(np.float32)
-
-    # Normalize spatial perturbation to zero-mean unit-std before spatial masking
-    delta_spatial -= float(np.mean(delta_spatial))
-    std = float(np.std(delta_spatial))
-    if std > 1e-6:
-        delta_spatial /= std
-
-    # Clip extreme spikes so max ΔE2000 stays strictly bounded (Q2, Q3)
-    delta_spatial = np.clip(delta_spatial, -2.4, 2.4)
-    spatial_weight = flat_floor + (1.0 - flat_floor) * activity_map
-    return (delta_spatial * amp * spatial_weight).astype(np.float32)
-
-
-def _apply_edge_preserving_pass(
-    arr: np.ndarray,
-    filter_mix: float,
-    activity_map: np.ndarray,
-    caps: EngineCapabilities,
-) -> np.ndarray:
-    if filter_mix <= 1e-4:
-        return arr
-
-    if caps.has_opencv and arr.ndim == 3 and arr.shape[2] == 3:
-        import cv2
-
-        smoothed = cv2.bilateralFilter(
-            np.clip(arr, 0.0, 255.0).astype(np.float32),
-            d=5,
-            sigmaColor=14.0,
-            sigmaSpace=1.5,
-        )
-    else:
-        # Core tier: gentle edge-weighted Gaussian smoothing preserving strong edges & textures
-        if arr.ndim == 2:
-            blurred = gaussian_blur_2d(arr, sigma=0.75, use_scipy=False)
-            diff = np.abs(arr - blurred)
-            w_edge = np.exp(-((diff / 8.0) ** 2)).astype(np.float32)
-            smoothed = arr * (1.0 - w_edge) + blurred * w_edge
+            up = cv2.resize(g, (w, h), interpolation=cv2.INTER_LINEAR)
         else:
-            blurred = np.stack(
-                [gaussian_blur_2d(arr[..., c], sigma=0.75, use_scipy=False) for c in range(arr.shape[2])],
-                axis=-1,
-            )
-            diff = np.sqrt(np.mean((arr - blurred) ** 2, axis=-1, keepdims=True))
-            w_edge = np.exp(-((diff / 8.0) ** 2)).astype(np.float32)
-            smoothed = arr * (1.0 - w_edge) + blurred * w_edge
-
-    # Apply strongest blend on mid-activity zones, minimal on flat/extreme fine texture
-    mid_mask = activity_map * (1.0 - 0.35 * activity_map)
-    if arr.ndim == 3:
-        mid_mask = mid_mask[..., None]
-    mix = filter_mix * mid_mask
-    return (arr * (1.0 - mix) + smoothed * mix).astype(np.float32)
-
-
-def _haar_dwt2(x: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    a = x[0::2, 0::2]
-    b = x[0::2, 1::2]
-    c = x[1::2, 0::2]
-    d = x[1::2, 1::2]
-    ll = 0.5 * (a + b + c + d)
-    lh = 0.5 * (a - b + c - d)
-    hl = 0.5 * (a + b - c - d)
-    hh = 0.5 * (a - b - c + d)
-    return ll, lh, hl, hh
-
-
-def _haar_idwt2(
-    ll: np.ndarray, lh: np.ndarray, hl: np.ndarray, hh: np.ndarray
-) -> np.ndarray:
-    h2, w2 = ll.shape
-    out = np.empty((h2 * 2, w2 * 2), dtype=np.float32)
-    out[0::2, 0::2] = 0.5 * (ll + lh + hl + hh)
-    out[0::2, 1::2] = 0.5 * (ll - lh + hl - hh)
-    out[1::2, 0::2] = 0.5 * (ll + lh - hl - hh)
-    out[1::2, 1::2] = 0.5 * (ll - lh - hl + hh)
-    return out
-
-
-def _apply_wavelet_detail_conditioning(
-    luma: np.ndarray,
-    amp: float,
-    activity_map: np.ndarray,
-    flat_floor: float,
-    rng: np.random.Generator,
-) -> np.ndarray:
-    """Multi-scale 2-level Haar wavelet detail subband conditioning (LH/HL/HH only, LL untouched)."""
-    h, w = luma.shape
-    if amp <= 1e-4 or h < 16 or w < 16:
-        return np.zeros_like(luma, dtype=np.float32)
-
-    pad_h = (4 - (h % 4)) % 4
-    pad_w = (4 - (w % 4)) % 4
-    padded = np.pad(luma.astype(np.float32), ((0, pad_h), (0, pad_w)), mode="reflect")
-
-    ll1, lh1, hl1, hh1 = _haar_dwt2(padded)
-    ll2, lh2, hl2, hh2 = _haar_dwt2(ll1)
-
-    def perturb_band(band: np.ndarray, scale: float) -> np.ndarray:
-        n = rng.standard_normal(band.shape, dtype=np.float32)
-        return band + scale * (0.04 * band * n + 0.35 * n)
-
-    lh2_p = perturb_band(lh2, 0.75)
-    hl2_p = perturb_band(hl2, 0.75)
-    hh2_p = perturb_band(hh2, 0.85)
-    ll1_p = _haar_idwt2(ll2, lh2_p, hl2_p, hh2_p)
-
-    lh1_p = perturb_band(lh1, 0.65)
-    hl1_p = perturb_band(hl1, 0.65)
-    hh1_p = perturb_band(hh1, 0.80)
-    rec = _haar_idwt2(ll1_p, lh1_p, hl1_p, hh1_p)[:h, :w]
-
-    delta = rec - luma
-    delta -= float(np.mean(delta))
-    std = float(np.std(delta))
-    if std > 1e-6:
-        delta /= std
-    delta = np.clip(delta, -2.2, 2.2)
-    spatial_weight = flat_floor + (1.0 - flat_floor) * activity_map
-    return (delta * (amp * 0.45) * spatial_weight).astype(np.float32)
-
-
-def _apply_masked_blue_noise_dither(
-    shape_hw: Tuple[int, int],
-    amp: float,
-    activity_map: np.ndarray,
-    flat_floor: float,
-    rng: np.random.Generator,
-    caps: EngineCapabilities,
-) -> np.ndarray:
-    """High-pass TPDF blue-noise micro-dither: prevents 8-bit gradient banding without visible grain (Q3, Q4)."""
-    if amp <= 1e-4:
-        return np.zeros(shape_hw, dtype=np.float32)
-
-    h, w = shape_hw
-    # TPDF noise (sum of two uniforms) -> prevents quantization banding
-    u = rng.uniform(-0.5, 0.5, size=(h, w)).astype(np.float32) + rng.uniform(-0.5, 0.5, size=(h, w)).astype(np.float32)
-    hp = u - gaussian_blur_2d(u, sigma=1.1, use_scipy=caps.has_scipy)
-    std = float(np.std(hp))
-    if std > 1e-6:
-        hp /= std
-    hp = np.clip(hp, -2.2, 2.2)
-
-    # Smooth boundary taper + strict flat-region floor
-    spatial_weight = flat_floor + (1.0 - flat_floor) * activity_map
-    return (hp * amp * spatial_weight).astype(np.float32)
+            up = np.array(Image.fromarray(g, mode="F").resize((w, h), resample=Image.Resampling.BILINEAR), dtype=np.float32)
+        acc += wt * up
+    acc -= float(np.mean(acc))
+    std = float(np.std(acc)) + 1e-6
+    return np.clip(acc / std, -2.0, 2.0).astype(np.float32)
 
 
 def _condition_float_array(
@@ -506,65 +448,129 @@ def _condition_float_array(
     caps: EngineCapabilities,
 ) -> np.ndarray:
     h, w = arr.shape[:2]
+    is_rgb = arr.ndim == 3 and arr.shape[2] >= 3
     seed = _derive_deterministic_seed(
         np.clip(arr, 0, 255).astype(np.uint8),
         preset_key,
-        f"{params.strength_scale:.4f}|{params.flat_floor:.4f}|{params.filter_mix:.4f}",
+        f"v6|{params.strength_scale:.4f}|{params.flat_floor:.4f}|{params.filter_mix:.4f}|{params.dpr_scale:.3f}",
     )
     rng = np.random.default_rng(seed)
 
-    # 1. Zero-boundary, edge-guarded sub-pixel phase field (micro-warp)
+    # Smooth 6px border protection taper (prevents border_luma_shift & border_delta_e_p99!)
+    by_i = np.minimum(np.arange(h, dtype=np.float32), np.arange(h - 1, -1, -1, dtype=np.float32))
+    bx_i = np.minimum(np.arange(w, dtype=np.float32), np.arange(w - 1, -1, -1, dtype=np.float32))
+    b_taper = np.minimum(np.clip(by_i / 6.0, 0.0, 1.0)[:, None], np.clip(bx_i / 6.0, 0.0, 1.0)[None, :]).astype(np.float32)
+
     orig_luma = _extract_luma(arr)
+
+    # Stage 1: Gradient-budgeted smooth 7-mode elastic cubic warp
     dx, dy = _build_smooth_warp_field(h, w, params.warp_px, activity_map, orig_luma, rng, caps)
     warped = _apply_micro_warp(arr, dx, dy, caps)
-    # Soft-cap per-pixel warp displacement residual so steep transitions never cause visible ΔE spikes
-    warp_cap = (1.6 + 4.4 * activity_map) * max(0.6, min(1.8, params.strength_scale))
+    w_cap = params.cap_y_flat + params.cap_y_tex * activity_map
     if arr.ndim == 3:
-        warp_cap = warp_cap[..., None]
-    warp_delta = warped - arr
-    work = arr + warp_cap * np.tanh(warp_delta / np.maximum(warp_cap, 1e-4))
+        w_cap = w_cap[..., None]
+    work = arr + w_cap * np.tanh((warped - arr) / np.maximum(w_cap, 1e-4))
 
-    # 2. Gentle edge-preserving conditioning
-    work = _apply_edge_preserving_pass(work, params.filter_mix, activity_map, caps)
-
-    # 3. Full-frame radial mid/high-frequency spectral perturbation + 2-level Haar wavelet detail conditioning
-    luma = _extract_luma(work)
-    spec_delta = _apply_spectral_conditioning(
-        luma, params.spectral_amp * 0.82, activity_map, params.flat_floor, rng, caps
-    )
-    wavelet_delta = _apply_wavelet_detail_conditioning(
-        luma, params.spectral_amp, activity_map, params.flat_floor, rng
-    )
-
-    # 4. Perceptually masked blue-noise TPDF dither
-    dither_delta = _apply_masked_blue_noise_dither(
-        (h, w), params.dither_amp, activity_map, params.flat_floor, rng, caps
-    )
-
-    total_luma_delta = spec_delta + wavelet_delta + dither_delta
-
-    if work.ndim == 2:
-        out = work + total_luma_delta
+    if is_rgb:
+        ycc0 = _rgb_to_ycbcr(arr[..., :3])
+        ycc = _rgb_to_ycbcr(work[..., :3])
     else:
-        channels = work.shape[2]
-        out = work + total_luma_delta[..., None]
-        # Tiny deterministic chroma decorrelation on well-lit textured regions only (avoids dark-pixel ΔE2000 spikes)
-        if channels >= 3 and params.chroma_ratio > 0:
-            luma_guard = np.clip((orig_luma - 28.0) / 48.0, 0.0, 1.0)
-            chroma_mask = activity_map * luma_guard * (params.spectral_amp * params.chroma_ratio * 0.32)
-            for c_idx in range(3):
-                c_noise = rng.standard_normal((h, w), dtype=np.float32)
-                c_hp = c_noise - gaussian_blur_2d(c_noise, sigma=1.2, use_scipy=caps.has_scipy)
-                c_std = float(np.std(c_hp)) + 1e-6
-                c_hp = np.clip(c_hp / c_std, -2.0, 2.0)
-                out[..., c_idx] += c_hp * chroma_mask
+        ycc0 = arr.astype(np.float32, copy=False)
+        ycc = work.astype(np.float32, copy=False)
 
-    # Final soft-cap on total per-pixel delta so no single dark or edge pixel spikes CIEDE2000
-    total_cap = (1.5 + 4.5 * activity_map) * max(0.55, min(1.8, params.strength_scale))
-    if arr.ndim == 3:
-        total_cap = total_cap[..., None]
-    total_delta = out - arr
-    out = arr + total_cap * np.tanh(total_delta / np.maximum(total_cap, 1e-4))
+    # Stage 2: YCbCr Coring Detail-Preserving Micro-Resample (DPR)
+    if params.dpr_scale < 0.985 and min(h, w) >= 48 and (params.dpr_mix_y > 0.02 or params.dpr_mix_c > 0.02):
+        nw = max(16, int(round(w * params.dpr_scale)))
+        nh = max(16, int(round(h * params.dpr_scale)))
+        low = _resize_float_plane(_resize_float_plane(ycc, nw, nh, caps, down=True), w, h, caps, down=False)
+        detail = ycc - low
+        tau_y = 2.4 + 2.8 * min(1.3, params.strength_scale)
+        tau_c = tau_y * 1.55
+        if is_rgb:
+            tau = np.array([tau_y, tau_c, tau_c], dtype=np.float32).reshape(1, 1, 3)
+            w_edge = (detail * detail) / (detail * detail + tau * tau)
+            restore = np.array([1.06, 1.0, 1.0], dtype=np.float32).reshape(1, 1, 3)
+            dpr = low + restore * w_edge * detail
+            # Stronger scrub where activity allows; protect quietest flat areas gently via flat_floor
+            flat_wt = np.clip(0.32 + 0.68 * activity_map, 0.25, 1.0)
+            my_d = (params.dpr_mix_y * flat_wt * b_taper).astype(np.float32)
+            mc_d = (params.dpr_mix_c * (0.45 + 0.55 * activity_map) * b_taper).astype(np.float32)
+            ycc[..., 0] = ycc[..., 0] * (1.0 - my_d) + dpr[..., 0] * my_d
+            ycc[..., 1] = ycc[..., 1] * (1.0 - mc_d) + dpr[..., 1] * mc_d
+            ycc[..., 2] = ycc[..., 2] * (1.0 - mc_d) + dpr[..., 2] * mc_d
+        else:
+            w_edge = (detail * detail) / (detail * detail + tau_y * tau_y)
+            dpr = low + 1.06 * w_edge * detail
+            my_d = (params.dpr_mix_y * (0.32 + 0.68 * activity_map) * b_taper).astype(np.float32)
+            ycc = ycc * (1.0 - my_d) + dpr * my_d
+
+    # Stage 3: O(1) Edge-Preserving Guided Filter Carrier Scrub (Y r=2, Cb/Cr r=4)
+    if params.filter_mix > 0.02 or params.guided_mix_c > 0.02:
+        if is_rgb:
+            gf_y = _guided_filter(ycc, 2, np.array([params.guided_eps_y, params.guided_eps_c, params.guided_eps_c], dtype=np.float32), caps)
+            gf_c = _guided_filter(ycc, 4, np.array([params.guided_eps_y, params.guided_eps_c * 1.4, params.guided_eps_c * 1.4], dtype=np.float32), caps)
+            my_g = (params.filter_mix * (0.35 + 0.65 * activity_map) * b_taper).astype(np.float32)
+            mc_g = (params.guided_mix_c * (0.50 + 0.50 * activity_map) * b_taper).astype(np.float32)
+            ycc[..., 0] = ycc[..., 0] * (1.0 - my_g) + gf_y[..., 0] * my_g
+            ycc[..., 1] = ycc[..., 1] * (1.0 - mc_g) + gf_c[..., 1] * mc_g
+            ycc[..., 2] = ycc[..., 2] * (1.0 - mc_g) + gf_c[..., 2] * mc_g
+        else:
+            gf_y = _guided_filter(ycc, 2, params.guided_eps_y, caps)
+            my_g = (params.filter_mix * (0.35 + 0.65 * activity_map) * b_taper).astype(np.float32)
+            ycc = ycc * (1.0 - my_g) + gf_y * my_g
+
+    # Stage 4: Crisp Structural Edge Detail Lock (restores real sharp edges |hp| > 5, ZERO bệt ảnh!)
+    if params.edge_lock > 0.05:
+        y0_pl = ycc0[..., 0] if is_rgb else ycc0
+        yn_pl = ycc[..., 0] if is_rgb else ycc
+        hp_orig = y0_pl - gaussian_blur_2d(y0_pl, 1.2, use_scipy=caps.has_scipy, use_opencv=caps.has_opencv)
+        hp_now = yn_pl - gaussian_blur_2d(yn_pl, 1.2, use_scipy=caps.has_scipy, use_opencv=caps.has_opencv)
+        real_edge = (hp_orig * hp_orig) / (hp_orig * hp_orig + 30.0)
+        delta_lock = params.edge_lock * real_edge * (hp_orig - hp_now) * activity_map * b_taper
+        if is_rgb:
+            ycc[..., 0] += delta_lock
+        else:
+            ycc += delta_lock
+
+    # Stage 5: Perceptually-masked multi-scale Y + Cb/Cr decorrelation + TPDF blue-noise dither
+    luma_guard = np.clip((orig_luma - 28.0) / 48.0, 0.0, 1.0).astype(np.float32)
+    spatial_y = (params.flat_floor + (1.0 - params.flat_floor) * activity_map) * b_taper
+
+    if params.spectral_amp > 1e-4:
+        ms_y = _multiscale_smooth_noise(h, w, rng, caps)
+        if is_rgb:
+            ycc[..., 0] += ms_y * params.spectral_amp * spatial_y
+            nc_amp = params.spectral_amp * params.chroma_ratio
+            if nc_amp > 1e-4:
+                ms_cb = _multiscale_smooth_noise(h, w, rng, caps)
+                ms_cr = _multiscale_smooth_noise(h, w, rng, caps)
+                c_mask = (0.12 + 0.88 * activity_map) * luma_guard * b_taper
+                ycc[..., 1] += ms_cb * (nc_amp * 1.25) * c_mask
+                ycc[..., 2] += ms_cr * (nc_amp * 0.78) * c_mask
+        else:
+            ycc += ms_y * params.spectral_amp * spatial_y
+
+    # TPDF high-pass blue-noise dither (prevents 8-bit banding on smooth gradients)
+    if params.dither_amp > 1e-4:
+        u = rng.uniform(-0.5, 0.5, size=(h, w)).astype(np.float32) + rng.uniform(-0.5, 0.5, size=(h, w)).astype(np.float32)
+        hp_bn = u - gaussian_blur_2d(u, sigma=1.1, use_scipy=caps.has_scipy, use_opencv=caps.has_opencv)
+        hp_bn = np.clip(hp_bn / (float(np.std(hp_bn)) + 1e-6), -2.0, 2.0)
+        d_add = hp_bn * params.dither_amp * spatial_y
+        if is_rgb:
+            ycc[..., 0] += d_add
+        else:
+            ycc += d_add
+
+    # Final perceptual YCbCr soft-cap (keeps flat ΔE, global ΔE, and border ΔE cleanly bounded!)
+    cap_y = (params.cap_y_flat + params.cap_y_tex * activity_map) * (0.45 + 0.55 * b_taper)
+    if is_rgb:
+        cap_c = (params.cap_c_flat + params.cap_c_tex * activity_map) * (0.35 + 0.65 * luma_guard) * (0.45 + 0.55 * b_taper)
+        ycc[..., 0] = ycc0[..., 0] + cap_y * np.tanh((ycc[..., 0] - ycc0[..., 0]) / np.maximum(cap_y, 1e-4))
+        ycc[..., 1] = ycc0[..., 1] + cap_c * np.tanh((ycc[..., 1] - ycc0[..., 1]) / np.maximum(cap_c, 1e-4))
+        ycc[..., 2] = ycc0[..., 2] + cap_c * np.tanh((ycc[..., 2] - ycc0[..., 2]) / np.maximum(cap_c, 1e-4))
+        out = _ycbcr_to_rgb(ycc)
+    else:
+        out = ycc0 + cap_y * np.tanh((ycc - ycc0) / np.maximum(cap_y, 1e-4))
 
     return np.clip(np.rint(out), 0.0, 255.0).astype(np.uint8)
 
@@ -587,7 +593,6 @@ def apply_pixel_conditioning(
     if mode == "RGBA":
         arr = np.asarray(image, dtype=np.uint8)
         rgb_out = _condition_float_array(arr[..., :3].astype(np.float32), activity_map, params, preset_key, caps)
-        # Preserve alpha channel bit-for-bit (R3)
         rgba_out = np.concatenate([rgb_out, arr[..., 3:4]], axis=-1)
         return Image.fromarray(rgba_out, mode="RGBA")
 
@@ -604,7 +609,6 @@ def apply_pixel_conditioning(
 
     if mode == "CMYK":
         arr = np.asarray(image, dtype=np.float32)
-        # Condition RGB preview equivalent and transfer luminance delta cleanly to CMYK K/CMY channels
         rgb_view = np.asarray(image.convert("RGB"), dtype=np.float32)
         rgb_cond = _condition_float_array(rgb_view, activity_map, params, preset_key, caps).astype(np.float32)
         delta_y = _extract_luma(rgb_cond) - _extract_luma(rgb_view)
@@ -621,7 +625,6 @@ def apply_pixel_conditioning(
         cond = apply_pixel_conditioning(conv, activity_map, params, preset_key, caps)
         return cond.quantize(colors=256)
 
-    # Fallback for rare modes (e.g., I;16, RGBX): convert to RGB, condition, convert back
     rgb = image.convert("RGB")
     cond = apply_pixel_conditioning(rgb, activity_map, params, preset_key, caps)
     return cond.convert(mode)
