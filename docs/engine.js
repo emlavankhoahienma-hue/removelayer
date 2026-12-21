@@ -1608,7 +1608,7 @@ function fastGuidedChromaPairInPlace(
  * Optimizations: zero Y0/Cb0/Cr0 (-48MB on 2K), Uint8 masks (-24MB), edge-adaptive Catmull-Rom/bilinear warp,
  * paired Cb/Cr fused Guided+DoG, shifted-grid 8x8 DCT on Y + half-res chroma DCT, single-pass fused Stage 5.
  */
-function conditionPixelsStreaming(ref, outRgba, params, presetKey) {
+function conditionPixelsStreaming(ref, outRgba, params, presetKey, onSubProgress = null) {
   const { fullW: W, fullH: H, fullRgba: src, w: mw, h: mh, activityMap, edgeGuard } = ref;
   const n = W * H;
   const seed = hashPixels(ref.rgba, `v10|${presetKey}|${params.strength_scale}|${params.flat_floor}|${params.dpr_scale}`);
@@ -1762,6 +1762,7 @@ function conditionPixelsStreaming(ref, outRgba, params, presetKey) {
   const sc1 = new Float32Array(n);
   const yWarped = new Float32Array(Y);
   const inv255 = 1 / 255;
+  if (onSubProgress) onSubProgress(0.32, 'warp');
 
   // Stage 2: Anisotropic YCbCr Coring Detail-Preserving Micro-Resample
   if (params.dpr_scale < 0.985 && Math.min(W, H) >= 48 && (params.dpr_mix_y > 0.02 || params.dpr_mix_c > 0.02)) {
@@ -1827,6 +1828,7 @@ function conditionPixelsStreaming(ref, outRgba, params, presetKey) {
     const tauDctY = 4.5 + 3.2 * Math.min(1.35, params.strength_scale);
     applyShiftedDctCoring(Y, actU8, lumaGuardU8, bTaperX, bTaperY, W, H, tauDctY, 0.48 * params.filter_mix, oxDct, oyDct, false);
   }
+  if (onSubProgress) onSubProgress(0.68, 'spectral');
 
   // Stage 4: Crisp Structural Edge Detail Lock anchored to WARPED luminance (keeps hair/lines razor-sharp!)
   if (params.edge_lock > 0.05 && W >= 3 && H >= 3) {
@@ -1949,6 +1951,7 @@ function conditionPixelsStreaming(ref, outRgba, params, presetKey) {
     }
     const tmpH = hPrev; hPrev = hCurr; hCurr = hNext; hNext = tmpH;
   }
+  if (onSubProgress) onSubProgress(1.0, 'refine');
 }
 
 function evaluateMetricsFast(ref, fullProcRgba) {
@@ -4461,9 +4464,11 @@ export async function applyManualRemovalToBuffer(raw, filename, mimeType, clickX
   return { outputBytes: cleanBytes, outputMime: outMime, manualResult: res };
 }
 
-export async function processImageBuffer(raw, filename, mimeType, presetKey = 'balanced', options = {}) {
+export async function processImageBuffer(raw, filename, mimeType, presetKey = 'deep', options = {}, onProgress = null) {
+  const emit = (pct, stage) => { if (onProgress) onProgress(Math.max(0, Math.min(100, Math.round(pct))), stage); };
   const t0 = performance.now();
-  const preset = PRESETS[presetKey] || PRESETS.balanced;
+  const preset = PRESETS[presetKey] || PRESETS.deep;
+  emit(6, 'decode');
   const pre = await inspectImageBytes(raw, filename);
   const decoded = await decodeBlobToRgba(new Blob([raw], { type: mimeType || 'application/octet-stream' }));
   const before = {
@@ -4475,9 +4480,11 @@ export async function processImageBuffer(raw, filename, mimeType, presetKey = 'b
   };
 
   // Automatically detect and remove visible corner/full-image mark if present (no prompt, 0 FP)
+  emit(18, 'watermark');
   const cornerMark = detectAndRemoveCornerMarkInPlace(decoded.rgba, decoded.width, decoded.height);
 
   // Optional micro-geometric desync for Deep preset (exact W x H & alpha preserved; Q1-Q5 evaluated vs geo-registered frame)
+  emit(32, 'analyze');
   let workRgba = decoded.rgba;
   if ((preset.geo_rotate_deg || 0) > 0 || (preset.geo_zoom || 1) > 1.0001) {
     const geoSeed = hashPixels(decoded.rgba, `geo_v10|${preset.key}`);
@@ -4488,6 +4495,7 @@ export async function processImageBuffer(raw, filename, mimeType, presetKey = 'b
   }
 
   const ref = buildCompactReference(workRgba, decoded.width, decoded.height);
+  emit(42, 'condition');
   const isInput444Jpeg = before.format === 'JPEG' && detectJpegSubsampling444(raw);
   const forcePng = Boolean(options.forcePng);
   let targetFmt = forcePng
@@ -4515,7 +4523,10 @@ export async function processImageBuffer(raw, filename, mimeType, presetKey = 'b
   for (let attempt = 1; attempt <= 5; attempt++) {
     attemptsCount = attempt;
     const params = buildAdaptiveParams(ref.profile, preset, strength, flatGuard, detailGuard);
-    conditionPixelsStreaming(ref, reusableOutRgba, params, preset.key);
+    const attBase = attempt === 1 ? 42 : Math.min(72, 42 + (attempt - 1) * 10);
+    conditionPixelsStreaming(ref, reusableOutRgba, params, preset.key, (frac, st) => {
+      emit(attBase + frac * 34, st);
+    });
 
     let cleanBytes = null;
     let afterIns = null;
@@ -4523,6 +4534,7 @@ export async function processImageBuffer(raw, filename, mimeType, presetKey = 'b
     let metaClean = true;
 
     if (!isLosslessPng) {
+      emit(80, 'encode');
       const encRaw = await encodeRgbaToBytes(reusableOutRgba, decoded.width, decoded.height, targetFmt, jpegQ);
       cleanBytes = await stripContainerMetadata(encRaw, targetFmt, before.icc_profile, before.dpi);
       const decOut = await decodeBlobToRgba(new Blob([cleanBytes], { type: mimeOut }));
@@ -4531,6 +4543,7 @@ export async function processImageBuffer(raw, filename, mimeType, presetKey = 'b
       metaClean = afterIns.is_clean && decOut.width === decoded.width && decOut.height === decoded.height;
     }
 
+    emit(86, 'verify');
     const metrics = evaluateMetricsFast(ref, evalRgba);
     const gate = checkGate(metrics, preset.thresholds);
     lastGate = gate;
@@ -4594,6 +4607,7 @@ export async function processImageBuffer(raw, filename, mimeType, presetKey = 'b
 
   // Encode, sanitize, and independently verify the final winning lossless PNG once (R2, 2-3x faster!)
   if (isLosslessPng && best && bestRgba) {
+    emit(92, 'encode');
     const encRaw = await encodeRgbaToBytes(bestRgba, decoded.width, decoded.height, 'PNG', 1.0);
     const cleanBytes = await stripContainerMetadata(encRaw, 'PNG', before.icc_profile, before.dpi);
     const afterIns = await inspectImageBytes(cleanBytes, outFilename, {
@@ -4614,9 +4628,25 @@ export async function processImageBuffer(raw, filename, mimeType, presetKey = 'b
   const finalAfter = passed ? best.after : before;
   const finalGate = passed ? best.gate : lastGate;
 
+  // Lightweight 128px output thumbnail for smooth before->after reveal on the card
+  let afterThumbBytes = null;
+  try {
+    const outBmp = await createImageBitmap(new Blob([outBytes], { type: outMime }));
+    const sc = Math.min(1, 128 / Math.max(outBmp.width, outBmp.height));
+    const tw = Math.max(1, Math.round(outBmp.width * sc));
+    const th = Math.max(1, Math.round(outBmp.height * sc));
+    const tc = createWorkCanvas(tw, th);
+    tc.getContext('2d').drawImage(outBmp, 0, 0, tw, th);
+    outBmp.close();
+    afterThumbBytes = await canvasToUint8(tc, 'image/jpeg', 0.82);
+  } catch { /* fallback to original thumb */ }
+
+  emit(100, 'done');
+
   return {
     outputBytes: outBytes,
     outputMime: outMime,
+    afterThumbBytes,
     report: {
       filename: passed ? outFilename : filename,
       preset_key: preset.key,
@@ -4666,8 +4696,12 @@ export async function processImageBuffer(raw, filename, mimeType, presetKey = 'b
   };
 }
 
-export async function processBrowserFile(file, presetKey = 'balanced', options = {}) {
+export async function processBrowserFile(file, presetKey = 'deep', options = {}, onProgress = null) {
   const raw = new Uint8Array(await file.arrayBuffer());
-  const { outputBytes, outputMime, report } = await processImageBuffer(raw, file.name, file.type, presetKey, options);
-  return { outputBlob: new Blob([outputBytes], { type: outputMime }), report };
+  const { outputBytes, outputMime, afterThumbBytes, report } = await processImageBuffer(raw, file.name, file.type, presetKey, options, onProgress);
+  return {
+    outputBlob: new Blob([outputBytes], { type: outputMime }),
+    afterThumbBlob: afterThumbBytes ? new Blob([afterThumbBytes], { type: 'image/jpeg' }) : null,
+    report,
+  };
 }

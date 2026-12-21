@@ -1,6 +1,6 @@
-import { inspectBrowserFile, processBrowserFile, applyManualRemovalToBuffer } from './engine.js?v=10';
-import { TRANSLATIONS } from './i18n.js?v=10';
-import { buildZipBlob } from './zip.js?v=10';
+import { inspectBrowserFile, processBrowserFile, applyManualRemovalToBuffer } from './engine.js?v=11';
+import { TRANSLATIONS } from './i18n.js?v=11';
+import { buildZipBlob } from './zip.js?v=11';
 
 const isDesktop = () => Boolean(window.pywebview && window.pywebview.api);
 const webSessionId = 's_' + Math.random().toString(36).slice(2, 10);
@@ -55,16 +55,22 @@ function schedulePoolIdleCleanup() {
 }
 
 function createPoolWorker() {
-  const w = new Worker('./worker.js?v=10', { type: 'module' });
+  const w = new Worker('./worker.js?v=11', { type: 'module' });
   w.onmessage = (e) => {
-    const { id, ok, outputBuffer, outputMime, report, manualResult, error } = e.data;
-    const job = workerPending.get(id);
+    const data = e.data || {};
+    const job = workerPending.get(data.id);
     if (!job) return;
-    workerPending.delete(id);
-    if (ok) {
-      job.resolve({ outputBlob: new Blob([outputBuffer], { type: outputMime }), report, manualResult });
+    if (data.kind === 'progress') {
+      if (job.onProgress) job.onProgress(data.pct, data.stage);
+      return;
+    }
+    workerPending.delete(data.id);
+    if (data.ok) {
+      const outputBlob = new Blob([data.outputBuffer], { type: data.outputMime });
+      const afterThumbBlob = data.afterThumbBuffer ? new Blob([data.afterThumbBuffer], { type: 'image/jpeg' }) : null;
+      job.resolve({ outputBlob, afterThumbBlob, report: data.report, manualResult: data.manualResult });
     } else {
-      job.reject(new Error(error || 'Worker processing error'));
+      job.reject(new Error(data.error || 'Worker processing error'));
     }
     schedulePoolIdleCleanup();
   };
@@ -93,15 +99,15 @@ function ensureWorkerPool(size) {
   return workerPool;
 }
 
-async function runOnWorker(worker, msg, transfer) {
+async function runOnWorker(worker, msg, transfer, onProgress = null) {
   const id = workerReqId++;
   return new Promise((resolve, reject) => {
-    workerPending.set(id, { resolve, reject });
+    workerPending.set(id, { resolve, reject, onProgress });
     worker.postMessage({ id, ...msg }, transfer);
   });
 }
 
-async function processInBrowserOptimized(file, presetKey, options = {}, workerOverride = null) {
+async function processInBrowserOptimized(file, presetKey, options = {}, workerOverride = null, onProgress = null) {
   const worker = workerOverride || ensureWorkerPool(1)[0] || null;
   if (worker) {
     try {
@@ -109,13 +115,14 @@ async function processInBrowserOptimized(file, presetKey, options = {}, workerOv
       return await runOnWorker(
         worker,
         { type: 'process', buffer: buf, filename: file.name, mimeType: file.type, presetKey, options },
-        [buf]
+        [buf],
+        onProgress
       );
     } catch (err) {
       if (String(err && err.message) !== 'WORKER_UNAVAILABLE') throw err;
     }
   }
-  return processBrowserFile(file, presetKey, options);
+  return processBrowserFile(file, presetKey, options, onProgress);
 }
 
 async function manualRemoveInBrowser(blob, filename, clickX, clickY) {
@@ -151,13 +158,16 @@ function detectInitialLang() {
 const state = {
   lang: detectInitialLang(),
   runtime: 'browser',
-  preset: 'balanced',
+  preset: 'deep', // Strongest detail-preserving pipeline always active
   defaultOutputDir: '',
   outputDir: '',
   lastBatchDir: '',
-  items: [], // { id, path, file, thumbUrl, afterServerUrl, outputBlob, inspection, report, error, working, expandedMode }
+  items: [],
   running: false,
+  hasUnsavedDownloads: false,
   compareUrlsToRevoke: [],
+  undoSnapshot: null,
+  undoTimer: null,
 };
 
 function t(key, ...args) {
@@ -174,9 +184,43 @@ function esc(str) {
     .replace(/"/g, '&quot;');
 }
 
+function formatErrorLine(raw) {
+  const txt = String(raw || '').trim();
+  const prefix = t('errorPrefix');
+  if (!txt) return `${prefix}${t('statusError')}`;
+  if (txt.startsWith(prefix) || txt.startsWith('Lỗi:') || txt.startsWith('Error:')) return txt;
+  return `${prefix}${txt}`;
+}
+
+function syncDocumentTitle() {
+  const hasError = state.items.some(it => Boolean(it.error) || (it.report && !it.report.passed));
+  document.title = hasError ? `${t('errorPrefix')}${t('pageTitle')}` : t('pageTitle');
+}
+
+function revokeItemUrls(items) {
+  for (const it of items) {
+    if (it.thumbUrl) URL.revokeObjectURL(it.thumbUrl);
+    if (it.afterThumbUrl) URL.revokeObjectURL(it.afterThumbUrl);
+  }
+}
+
+function clearUndoState(revokeSnapshot = true) {
+  if (state.undoTimer) {
+    clearTimeout(state.undoTimer);
+    state.undoTimer = null;
+  }
+  if (revokeSnapshot && state.undoSnapshot) {
+    revokeItemUrls(state.undoSnapshot);
+    if (state.items.length === 0) terminateWorkerPool();
+  }
+  state.undoSnapshot = null;
+  const bar = document.getElementById('undoBar');
+  if (bar) bar.classList.remove('visible');
+}
+
 function applyLanguage() {
   document.documentElement.lang = state.lang;
-  document.title = t('pageTitle');
+  syncDocumentTitle();
   document.querySelectorAll('[data-i18n]').forEach(el => {
     const key = el.dataset.i18n;
     const dict = TRANSLATIONS[state.lang] || TRANSLATIONS.vi;
@@ -184,12 +228,13 @@ function applyLanguage() {
   });
   document.getElementById('headerLangLabel').textContent = state.lang === 'vi' ? 'VI' : 'EN';
   document.getElementById('footerLangLabel').textContent = t('langButton');
-  // Keep legal page links carrying current language parameter
   document.querySelectorAll('a[data-legal-hash]').forEach(a => {
     const hash = a.dataset.legalHash || '';
     a.href = `./legal.html?lang=${state.lang}${hash ? '#' + hash : ''}`;
   });
-  updatePresetUI();
+  if (state.undoSnapshot) {
+    document.getElementById('undoText').textContent = t('clearedUndoText', state.undoSnapshot.length);
+  }
   renderWorkspace();
 }
 
@@ -202,33 +247,7 @@ function toggleLanguage() {
 document.getElementById('headerLangBtn').addEventListener('click', toggleLanguage);
 document.getElementById('footerLangBtn').addEventListener('click', toggleLanguage);
 
-// Preset Segmented Control
-const PRESET_INDEX = { high_fidelity: 0, balanced: 1, strong: 2, deep: 3 };
-const PRESET_DESC_KEY = {
-  high_fidelity: 'presetDescHigh',
-  balanced: 'presetDescBalanced',
-  strong: 'presetDescStrong',
-  deep: 'presetDescDeep',
-};
-
-function updatePresetUI() {
-  const idx = PRESET_INDEX[state.preset] ?? 1;
-  document.getElementById('segIndicator').style.transform = `translateX(${idx * 100}%)`;
-  document.querySelectorAll('#presetControl .seg-btn').forEach(btn => {
-    btn.classList.toggle('active', btn.dataset.preset === state.preset);
-  });
-  document.getElementById('presetDesc').textContent = t(PRESET_DESC_KEY[state.preset] || 'presetDescBalanced');
-}
-
-document.querySelectorAll('#presetControl .seg-btn').forEach(btn => {
-  btn.addEventListener('click', () => {
-    if (state.running) return;
-    state.preset = btn.dataset.preset;
-    updatePresetUI();
-  });
-});
-
-// Runtime detection
+// Runtime detection (Desktop pywebview / Localhost Python API / Pure Browser)
 async function detectRuntime() {
   const outBar = document.getElementById('localOutputBar');
   const outInput = document.getElementById('outputPath');
@@ -266,7 +285,7 @@ async function detectRuntime() {
           return;
         }
       }
-    } catch { /* static browser fallback */ }
+    } catch { /* static browser mode */ }
   }
 
   state.runtime = 'browser';
@@ -274,12 +293,15 @@ async function detectRuntime() {
 
 // FAQ Accordion
 document.querySelectorAll('.faq-q').forEach(btn => {
+  const item = btn.closest('.faq-item');
+  btn.setAttribute('aria-expanded', item.classList.contains('open') ? 'true' : 'false');
   btn.addEventListener('click', () => {
-    btn.closest('.faq-item').classList.toggle('open');
+    const isOpen = item.classList.toggle('open');
+    btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
   });
 });
 
-// Compare Modal (creates full-res preview URLs ONLY while open, revokes immediately on close -> zero memory leak!)
+// Compare Modal (full-res blob URLs live ONLY while open -> zero memory leak)
 const compareModal = document.getElementById('compareModal');
 function closeCompareModal() {
   compareModal.classList.remove('open');
@@ -289,6 +311,9 @@ function closeCompareModal() {
 }
 document.getElementById('closeCompareBtn').addEventListener('click', closeCompareModal);
 compareModal.addEventListener('click', (e) => { if (e.target === compareModal) closeCompareModal(); });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && compareModal.classList.contains('open')) closeCompareModal();
+});
 
 function openCompareModal(item) {
   let beforeSrc = null;
@@ -366,7 +391,6 @@ function openCompareModal(item) {
       const natW = afterImg.naturalWidth || 0;
       const natH = afterImg.naturalHeight || 0;
       if (!natW || !natH) return;
-      // Map click coordinates accurately through object-fit: contain letterboxing
       const scale = Math.min(rect.width / natW, rect.height / natH);
       const dispW = natW * scale;
       const dispH = natH * scale;
@@ -383,13 +407,14 @@ function openCompareModal(item) {
         const res = await manualRemoveInBrowser(item.outputBlob, fname, ix, iy);
         if (res && res.outputBlob) {
           item.outputBlob = res.outputBlob;
+          state.hasUnsavedDownloads = true;
           const nextUrl = URL.createObjectURL(res.outputBlob);
           state.compareUrlsToRevoke.push(nextUrl);
           afterImg.src = nextUrl;
           if (spotHint) spotHint.textContent = t('manualSpotDone');
         }
       } catch (err) {
-        if (spotHint) spotHint.textContent = String(err && err.message ? err.message : err);
+        if (spotHint) spotHint.textContent = formatErrorLine(err && err.message ? err.message : err);
       } finally {
         spotBusy = false;
       }
@@ -403,7 +428,7 @@ function openCompareModal(item) {
   stage.addEventListener('pointerup', () => { dragging = false; });
 }
 
-// File & Folder Ingestion (generates tiny 128px thumbnails so mobile browsers never run out of GPU memory!)
+// File & Folder Ingestion (128px thumbnails keep RAM tiny on mobile & desktop)
 async function collectEntryFiles(entry, prefix = '') {
   if (entry.isFile) {
     return new Promise(resolve => {
@@ -430,11 +455,33 @@ async function collectEntryFiles(entry, prefix = '') {
   return [];
 }
 
+function makeItemRecord(fields) {
+  return {
+    id: fields.id,
+    path: fields.path,
+    file: fields.file || null,
+    thumbUrl: fields.thumbUrl || null,
+    afterThumbUrl: null,
+    afterServerUrl: null,
+    outputBlob: null,
+    inspection: fields.inspection || null,
+    report: null,
+    error: fields.error || null,
+    working: false,
+    progress: 0,
+    stage: '',
+    justFinished: false,
+    metaOpen: false,
+  };
+}
+
 async function ingestBrowserFiles(fileEntries) {
   if (!fileEntries.length) return;
   const supported = /\.(jpe?g|png|webp|tiff?|bmp)$/i;
   const validEntries = fileEntries.filter(({ file }) => supported.test(file.name) || (file.type && file.type.startsWith('image/')));
   if (!validEntries.length) return;
+
+  clearUndoState(true);
 
   const added = new Array(validEntries.length).fill(null);
   let cursor = 0;
@@ -458,64 +505,39 @@ async function ingestBrowserFiles(fileEntries) {
         ]);
         const data = await resp.json();
         if (data.skipped) return;
-        added[idx] = {
+        added[idx] = makeItemRecord({
           id: data.path || `${file.name}_${Date.now()}_${Math.random()}`,
           path: data.path,
           file,
           thumbUrl: thumbBlob ? URL.createObjectURL(thumbBlob) : null,
-          afterServerUrl: null,
-          outputBlob: null,
           inspection: data.inspection,
-          report: null,
           error: data.error || null,
-          working: false,
-          expandedMode: null,
-        };
+        });
       } catch (err) {
-        added[idx] = {
+        added[idx] = makeItemRecord({
           id: `${file.name}_${Date.now()}_${idx}`,
           path: file.name,
           file,
-          thumbUrl: null,
-          afterServerUrl: null,
-          outputBlob: null,
-          inspection: null,
-          report: null,
           error: String(err),
-          working: false,
-          expandedMode: null,
-        };
+        });
       }
     } else {
       try {
         const { inspection, thumbBlob } = await inspectBrowserFile(file);
-        added[idx] = {
+        added[idx] = makeItemRecord({
           id: `${relPath || file.name}_${file.size}_${file.lastModified}`,
           path: relPath || file.name,
           file,
           thumbUrl: thumbBlob ? URL.createObjectURL(thumbBlob) : null,
-          afterServerUrl: null,
-          outputBlob: null,
           inspection,
-          report: null,
-          error: null,
-          working: false,
-          expandedMode: null,
-        };
+        });
       } catch (err) {
-        added[idx] = {
+        added[idx] = makeItemRecord({
           id: `${file.name}_${Date.now()}_${idx}`,
           path: file.name,
           file,
-          thumbUrl: null,
-          afterServerUrl: null,
-          outputBlob: null,
-          inspection: null,
-          report: null,
           error: String(err),
-          working: false,
-          expandedMode: null,
-        };
+        });
       }
     }
   };
@@ -547,18 +569,12 @@ function mergeItems(newItems) {
 
 window.onNativeFilesDropped = function (items) {
   if (state.running) return;
-  mergeItems(items.map(it => ({
+  clearUndoState(true);
+  mergeItems(items.map(it => makeItemRecord({
     id: it.path,
     path: it.path,
-    file: null,
-    thumbUrl: null,
-    afterServerUrl: null,
-    outputBlob: null,
     inspection: it.inspection,
-    report: null,
     error: it.error || null,
-    working: false,
-    expandedMode: null,
   })));
 };
 
@@ -580,10 +596,10 @@ function openFolderPicker() {
   }
 }
 
-document.getElementById('pickFilesBtn').addEventListener('click', (e) => { e.stopPropagation(); openFilePicker(); });
-document.getElementById('pickFolderBtn').addEventListener('click', (e) => { e.stopPropagation(); openFolderPicker(); });
+// Explicit semantic button triggers only (no clickable <div> acting as button)
+document.getElementById('pickFilesBtn').addEventListener('click', openFilePicker);
+document.getElementById('pickFolderBtn').addEventListener('click', openFolderPicker);
 document.getElementById('addMoreBtn').addEventListener('click', openFilePicker);
-document.getElementById('dropzone').addEventListener('click', openFilePicker);
 
 document.getElementById('webFileInput').addEventListener('change', async (e) => {
   const entries = Array.from(e.target.files || []).map(f => ({ file: f, relPath: f.name }));
@@ -598,12 +614,24 @@ document.getElementById('webFolderInput').addEventListener('change', async (e) =
 });
 
 const dropzone = document.getElementById('dropzone');
-['dragenter', 'dragover'].forEach(evt => {
-  document.addEventListener(evt, e => { e.preventDefault(); dropzone.classList.add('dragover'); });
+let dragDepth = 0;
+document.addEventListener('dragenter', e => {
+  e.preventDefault();
+  dragDepth++;
+  dropzone.classList.add('dragover');
 });
-document.addEventListener('dragleave', e => { e.preventDefault(); dropzone.classList.remove('dragover'); });
+document.addEventListener('dragover', e => {
+  e.preventDefault();
+  dropzone.classList.add('dragover');
+});
+document.addEventListener('dragleave', e => {
+  e.preventDefault();
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) dropzone.classList.remove('dragover');
+});
 document.addEventListener('drop', async e => {
   e.preventDefault();
+  dragDepth = 0;
   dropzone.classList.remove('dragover');
   if (state.runtime === 'desktop' || state.running) return;
   const dt = e.dataTransfer;
@@ -635,7 +663,9 @@ document.getElementById('pickOutBtn').addEventListener('click', async () => {
 });
 
 document.getElementById('openOutBtn').addEventListener('click', async () => {
-  const target = state.lastBatchDir || document.getElementById('outputPath').value.trim() || state.outputDir || state.defaultOutputDir;
+  const outInput = document.getElementById('outputPath');
+  outInput.value = outInput.value.trim();
+  const target = state.lastBatchDir || outInput.value || state.outputDir || state.defaultOutputDir;
   if (!target) return;
   if (state.runtime === 'desktop') await window.pywebview.api.open_directory(target);
   else if (state.runtime === 'localhost') {
@@ -647,14 +677,31 @@ document.getElementById('openOutBtn').addEventListener('click', async () => {
   }
 });
 
+// Destructive Clear List with 6-second Undo recovery
 document.getElementById('clearBtn').addEventListener('click', () => {
-  if (state.running) return;
-  for (const it of state.items) {
-    if (it.thumbUrl) URL.revokeObjectURL(it.thumbUrl);
-  }
+  if (state.running || !state.items.length) return;
+  clearUndoState(true);
+  state.undoSnapshot = state.items.slice();
   state.items = [];
-  terminateWorkerPool();
+  state.hasUnsavedDownloads = false;
+  document.getElementById('undoText').textContent = t('clearedUndoText', state.undoSnapshot.length);
+  document.getElementById('undoBar').classList.add('visible');
+  state.undoTimer = setTimeout(() => { clearUndoState(true); }, 6000);
   renderWorkspace();
+});
+
+document.getElementById('undoBtn').addEventListener('click', () => {
+  if (!state.undoSnapshot || state.running) return;
+  state.items = state.undoSnapshot;
+  clearUndoState(false);
+  renderWorkspace();
+});
+
+window.addEventListener('beforeunload', (e) => {
+  if (state.running || (state.runtime === 'browser' && state.hasUnsavedDownloads)) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
 });
 
 function downloadBlob(blob, filename) {
@@ -672,6 +719,7 @@ function downloadItemOutput(it) {
   if (!it.report) return;
   if (it.outputBlob) {
     downloadBlob(it.outputBlob, it.report.filename);
+    state.hasUnsavedDownloads = false;
   } else if (state.runtime === 'localhost' && it.report.output_path) {
     const a = document.createElement('a');
     a.href = `/api/file?download=1&path=${encodeURIComponent(it.report.output_path)}`;
@@ -686,9 +734,10 @@ document.getElementById('downloadAllBtn').addEventListener('click', async () => 
   const done = state.items.filter(it => it.report);
   if (done.length < 2) return;
   const btn = document.getElementById('downloadAllBtn');
-  const prevText = btn.textContent;
+  const prevWidth = `${Math.ceil(btn.getBoundingClientRect().width)}px`;
+  btn.style.minWidth = prevWidth;
   btn.disabled = true;
-  btn.textContent = t('btnZipping');
+  btn.innerHTML = `<span class="spinner" aria-hidden="true"></span><span>${esc(t('btnZipping'))}</span>`;
   try {
     if (state.runtime === 'localhost') {
       const paths = done.map(it => it.report.output_path).filter(Boolean);
@@ -711,242 +760,338 @@ document.getElementById('downloadAllBtn').addEventListener('click', async () => 
       if (entries.length >= 2) {
         const zipBlob = buildZipBlob(entries);
         downloadBlob(zipBlob, 'removelayer_cleaned.zip');
+        state.hasUnsavedDownloads = false;
       }
     }
   } finally {
     btn.disabled = false;
-    btn.textContent = prevText;
+    btn.style.minWidth = '';
+    btn.textContent = t('btnDownloadAll');
   }
 });
 
-document.getElementById('exportCsvBtn').addEventListener('click', () => {
-  const done = state.items.filter(it => it.report).map(it => it.report);
-  if (!done.length) return;
-  const cols = ['filename', 'status', 'preset_key', 'found_metadata', 'remaining_metadata', 'ssim', 'psnr_db', 'delta_e_mean', 'delta_e_max', 'flat_delta_e_mean', 'flat_delta_e_p99', 'flat_banding_index', 'seam_ratio', 'icc_preserved', 'dpi_preserved'];
-  const lines = [cols.join(',')];
-  for (const r of done) {
-    const m = r.quality_gate.metrics;
-    lines.push([
-      `"${String(r.filename).replace(/"/g, '""')}"`,
-      r.status, r.preset_key,
-      r.metadata_summary.found_removable_count,
-      r.metadata_summary.remaining_removable_count,
-      m.ssim, m.psnr_db, m.delta_e_mean, m.delta_e_max,
-      m.flat_delta_e_mean, m.flat_delta_e_p99, m.flat_banding_index, m.seam_ratio,
-      r.invariants.icc_preserved, r.invariants.dpi_preserved,
-    ].join(','));
+// Responsive Metadata Drawer: Fixed Desktop Table + Stacked Mobile Cards (zero clipping!)
+function renderMetaDrawerHtml(it) {
+  if (!it.metaOpen || !it.inspection) return '';
+  const items = it.inspection.items || [];
+  if (!items.length) {
+    return `<div class="item-drawer"><p class="meta-empty">${esc(t('metaEmpty'))}</p></div>`;
   }
-  downloadBlob(new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' }), 'removelayer_report.csv');
-});
 
-function renderDrawerHtml(it) {
-  if (!it.expandedMode) return '';
+  const isCleaned = Boolean(it.report && it.report.passed);
+  const actionMeta = (row) => {
+    if (row.action === 'preserve') return { cls: 'act-kp', label: t('actPreserve') };
+    return isCleaned
+      ? { cls: 'act-kp', label: t('actRemoved') }
+      : { cls: 'act-rm', label: t('actRemove') };
+  };
 
-  if (it.expandedMode === 'meta' && it.inspection) {
-    const ins = it.inspection;
-    const rows = ins.items.length
-      ? ins.items.map(row => `
-          <tr>
-            <td>${esc(row.category)}</td>
-            <td class="mono">${esc(row.key)}</td>
-            <td class="mono">${esc(row.value)}</td>
-            <td class="${row.action === 'preserve' ? 'act-kp' : 'act-rm'}">${row.action === 'preserve' ? esc(t('actPreserve')) : esc(t('actRemove'))}</td>
-          </tr>`).join('')
-      : `<tr><td colspan="4" style="color:var(--ink-muted)">${esc(t('metaEmpty'))}</td></tr>`;
+  const tableRows = items.map(row => {
+    const act = actionMeta(row);
     return `
-      <div class="item-drawer">
-        <div class="table-scroll">
-          <table>
-            <thead><tr><th>${esc(t('metaColGroup'))}</th><th>${esc(t('metaColKey'))}</th><th>${esc(t('metaColVal'))}</th><th>${esc(t('metaColAct'))}</th></tr></thead>
-            <tbody>${rows}</tbody>
-          </table>
+    <tr>
+      <td>${esc(row.category)}</td>
+      <td class="meta-mono">${esc(row.key)}</td>
+      <td class="meta-mono">${esc(row.value)}</td>
+      <td class="${act.cls}">${esc(act.label)}</td>
+    </tr>`;
+  }).join('');
+
+  const mobileCards = items.map(row => {
+    const act = actionMeta(row);
+    return `
+    <div class="meta-card-row">
+      <div class="meta-card-top">
+        <div class="meta-card-left">
+          <span class="meta-cat-tag">${esc(row.category)}</span>
+          <span class="meta-card-key">${esc(row.key)}</span>
         </div>
-      </div>`;
+        <span class="${act.cls}">${esc(act.label)}</span>
+      </div>
+      <div class="meta-card-val">${esc(row.value)}</div>
+    </div>`;
+  }).join('');
+
+  return `
+    <div class="item-drawer">
+      <div class="meta-table-wrap">
+        <table class="meta-table">
+          <colgroup>
+            <col class="col-cat" />
+            <col class="col-key" />
+            <col class="col-val" />
+            <col class="col-act" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>${esc(t('metaColGroup'))}</th>
+              <th>${esc(t('metaColKey'))}</th>
+              <th>${esc(t('metaColVal'))}</th>
+              <th>${esc(t('metaColAct'))}</th>
+            </tr>
+          </thead>
+          <tbody>${tableRows}</tbody>
+        </table>
+      </div>
+      <div class="meta-cards">${mobileCards}</div>
+    </div>`;
+}
+
+function buildItemCardHtml(it, idx) {
+  const ins = it.inspection;
+  const rep = it.report;
+  const name = rep ? rep.filename : (ins ? ins.filename : (it.path.split(/[\\/]/).pop() || 'image'));
+  const dims = ins ? `${ins.width}×${ins.height}` : '';
+
+  let tagCls = '';
+  let tagTxt = t('statusPending');
+  let lineTxt = ins ? t('hiddenTagsFound', ins.removable_count) : formatErrorLine(it.error);
+  let lineIsError = Boolean(it.error);
+
+  if (it.working) {
+    tagCls = 'working';
+    tagTxt = t('statusWorking');
+    lineTxt = it.stage ? t('stageLabel', it.stage) : t('btnProcessing');
+    lineIsError = false;
+  } else if (it.error) {
+    tagCls = 'error';
+    tagTxt = t('statusError');
+    lineTxt = formatErrorLine(it.error);
+    lineIsError = true;
+  } else if (rep) {
+    if (rep.passed) {
+      tagCls = 'done';
+      tagTxt = t('statusDone');
+      const markRemoved = Boolean(rep.corner_mark && rep.corner_mark.removed);
+      lineTxt = t('cleanedSummary', rep.metadata_summary.found_removable_count, markRemoved);
+      lineIsError = false;
+    } else {
+      tagCls = 'error';
+      tagTxt = t('statusKept');
+      lineTxt = rep.browser_444_hint ? t('kept444Hint') : t('keptSummary');
+      lineIsError = true;
+    }
   }
 
-  if (it.expandedMode === 'tech' && it.report) {
-    const r = it.report;
-    const m = r.quality_gate.metrics;
-    const ms = r.metadata_summary;
-    const inv = r.invariants;
-    const failRows = r.quality_gate.failed_checks.length
-      ? `<div class="table-scroll" style="margin-bottom:10px;">
-           <table>
-             <thead><tr><th>${esc(t('techFailedTitle'))}</th><th>Measured</th><th>Limit</th></tr></thead>
-             <tbody>${r.quality_gate.failed_checks.map(fc => `
-               <tr><td>${esc(fc.label)}</td><td class="mono">${esc(fc.measured)}</td><td class="mono">${esc(fc.limit)}</td></tr>
-             `).join('')}</tbody>
-           </table>
-         </div>`
-      : '';
-    return `
-      <div class="item-drawer">
-        <div class="tech-grid">
-          <div class="tech-cell"><div class="tech-k">${esc(t('techSummaryMeta'))}</div><div class="tech-v">${ms.found_removable_count} → ${ms.remaining_removable_count}</div></div>
-          <div class="tech-cell"><div class="tech-k">${esc(t('techSummarySsim'))}</div><div class="tech-v">${m.ssim} · ${m.psnr_db} dB</div></div>
-          <div class="tech-cell"><div class="tech-k">${esc(t('techSummaryColor'))}</div><div class="tech-v">${m.delta_e_mean} / P99 ${m.delta_e_p99} / Max ${m.delta_e_max}</div></div>
-          <div class="tech-cell"><div class="tech-k">${esc(t('techSummaryFlat'))}</div><div class="tech-v">ΔE ${m.flat_delta_e_mean} · Banding ${m.flat_banding_index}</div></div>
-          <div class="tech-cell"><div class="tech-k">${esc(t('techSummaryKeep'))}</div><div class="tech-v">${inv.icc_preserved ? t('techYes') : t('techNo')} · ${inv.dimensions_actual[0]}×${inv.dimensions_actual[1]}</div></div>
-          <div class="tech-cell"><div class="tech-k">${esc(t('techCornerMark'))}</div><div class="tech-v">${r.corner_mark && r.corner_mark.removed ? esc(t('techCornerRemoved', r.corner_mark.bbox[2])) : esc(t('techCornerNone'))}</div></div>
-          <div class="tech-cell"><div class="tech-k">Border / Seam / Time</div><div class="tech-v">ΔL ${m.border_luma_shift} · ${m.seam_ratio} · ${r.elapsed_ms}ms</div></div>
-        </div>
-        ${failRows}
-        <div class="drawer-foot">
-          <p class="honest-micro">${esc(t('honestShort'))}</p>
-          <button class="btn btn-secondary btn-sm js-dl-json" type="button">${esc(t('btnDownloadJson'))}</button>
-        </div>
-      </div>`;
+  const thumbClasses = ['thumb-frame'];
+  if (it.working) thumbClasses.push('is-working');
+  if (it.justFinished && it.afterThumbUrl) thumbClasses.push('is-revealing');
+
+  let thumbInner = '';
+  if (it.justFinished && it.thumbUrl && it.afterThumbUrl) {
+    thumbInner = `
+      <img class="item-thumb" src="${it.thumbUrl}" alt="" />
+      <img class="item-thumb-after" src="${it.afterThumbUrl}" alt="" />`;
+  } else if (it.afterThumbUrl) {
+    thumbInner = `<img class="item-thumb" src="${it.afterThumbUrl}" alt="" />`;
+  } else if (it.thumbUrl) {
+    thumbInner = `<img class="item-thumb" src="${it.thumbUrl}" alt="" />`;
   }
-  return '';
+
+  const cardClasses = ['item-card'];
+  if (it.working) cardClasses.push('is-working');
+  if (it.justFinished) cardClasses.push('just-done');
+
+  let primaryActions = '';
+  if (rep && !it.working) {
+    const canDl = Boolean(it.outputBlob) || (state.runtime === 'localhost' && rep.output_path);
+    if (rep.browser_444_hint && state.runtime === 'browser') {
+      primaryActions += `<button class="btn btn-primary btn-sm js-retry-png" data-idx="${idx}" type="button">${esc(t('btnRetryPng'))}</button>`;
+    } else if (canDl) {
+      primaryActions += `<button class="btn btn-primary btn-sm js-dl-one" data-idx="${idx}" type="button">${esc(t('btnDownload'))}</button>`;
+    }
+    if (it.file && (it.outputBlob || it.afterServerUrl)) {
+      primaryActions += `<button class="btn btn-secondary btn-sm js-compare" data-idx="${idx}" type="button">${esc(t('btnCompare'))}</button>`;
+    }
+  }
+
+  const metaToggle = ins
+    ? `<button class="text-toggle js-toggle-meta" data-idx="${idx}" type="button" aria-expanded="${it.metaOpen ? 'true' : 'false'}">${esc(it.metaOpen ? t('btnHideDetails') : t('btnViewMeta'))}</button>`
+    : '';
+
+  const showFooter = Boolean(primaryActions || metaToggle);
+
+  return `
+    <div class="${cardClasses.join(' ')}" data-idx="${idx}">
+      <div class="item-main">
+        <div class="${thumbClasses.join(' ')}">
+          ${thumbInner}
+          <span class="thumb-scan-line" aria-hidden="true"></span>
+        </div>
+        <div class="item-body">
+          <div class="item-head-row">
+            <span class="item-name" title="${esc(name)}">${esc(name)}</span>
+            ${dims ? `<span class="item-dims">${dims}</span>` : ''}
+            <span class="status-tag ${tagCls}">${esc(tagTxt)}</span>
+          </div>
+          <div class="item-meta-line${lineIsError ? ' is-error' : ''}">${esc(lineTxt)}</div>
+          ${it.working ? `<div class="item-mini-bar"><div class="item-mini-fill" style="width:${Math.max(4, it.progress || 0)}%"></div></div>` : ''}
+        </div>
+      </div>
+      ${showFooter ? `
+        <div class="item-footer-row">
+          <div class="item-actions">${primaryActions}</div>
+          ${metaToggle}
+        </div>` : ''}
+      ${renderMetaDrawerHtml(it)}
+    </div>`;
+}
+
+function bindCardEvents(rootEl) {
+  rootEl.querySelectorAll('.js-dl-one').forEach(b => b.addEventListener('click', () => downloadItemOutput(state.items[Number(b.dataset.idx)])));
+  rootEl.querySelectorAll('.js-compare').forEach(b => b.addEventListener('click', () => openCompareModal(state.items[Number(b.dataset.idx)])));
+  rootEl.querySelectorAll('.js-toggle-meta').forEach(b => b.addEventListener('click', () => {
+    const idx = Number(b.dataset.idx);
+    const it = state.items[idx];
+    if (!it) return;
+    it.metaOpen = !it.metaOpen;
+    replaceCardInPlace(idx);
+  }));
+  rootEl.querySelectorAll('.js-retry-png').forEach(b => b.addEventListener('click', async () => {
+    if (state.running) return;
+    const idx = Number(b.dataset.idx);
+    const it = state.items[idx];
+    if (!it || !it.file) return;
+    state.running = true;
+    it.working = true;
+    it.progress = 4;
+    it.stage = 'decode';
+    it.justFinished = false;
+    syncToolbarControls();
+    replaceCardInPlace(idx);
+    setProgress(true, t('progressSingle', t('stageLabel', 'decode'), it.file.name), 4);
+    try {
+      const { outputBlob, afterThumbBlob, report } = await processInBrowserOptimized(
+        it.file,
+        state.preset,
+        { forcePng: true },
+        null,
+        (pct, stage) => {
+          it.progress = Math.max(it.progress, pct);
+          it.stage = stage;
+          patchCardProgressDOM(idx, it);
+          setProgress(true, t('progressSingle', t('stageLabel', stage), it.file.name), it.progress);
+        }
+      );
+      it.outputBlob = outputBlob;
+      if (afterThumbBlob) {
+        if (it.afterThumbUrl) URL.revokeObjectURL(it.afterThumbUrl);
+        it.afterThumbUrl = URL.createObjectURL(afterThumbBlob);
+      }
+      it.report = report;
+      it.error = null;
+      it.justFinished = true;
+      state.hasUnsavedDownloads = true;
+    } catch (err) {
+      it.error = String(err && err.message ? err.message : err);
+    }
+    it.working = false;
+    it.progress = 100;
+    state.running = false;
+    setProgress(false);
+    syncToolbarControls();
+    replaceCardInPlace(idx);
+    it.justFinished = false;
+    syncDocumentTitle();
+  }));
+}
+
+function patchCardProgressDOM(idx, it) {
+  const card = document.querySelector(`#itemList .item-card[data-idx="${idx}"]`);
+  if (!card) return;
+  const fill = card.querySelector('.item-mini-fill');
+  if (fill) fill.style.width = `${Math.max(4, it.progress)}%`;
+  const line = card.querySelector('.item-meta-line');
+  if (line && it.stage) line.textContent = t('stageLabel', it.stage);
+}
+
+function replaceCardInPlace(idx) {
+  const it = state.items[idx];
+  const oldEl = document.querySelector(`#itemList .item-card[data-idx="${idx}"]`);
+  if (!it || !oldEl) {
+    renderWorkspace();
+    return;
+  }
+  const tpl = document.createElement('template');
+  tpl.innerHTML = buildItemCardHtml(it, idx).trim();
+  const nextEl = tpl.content.firstElementChild;
+  oldEl.replaceWith(nextEl);
+  bindCardEvents(nextEl);
+}
+
+function syncToolbarControls() {
+  const doneCount = state.items.filter(it => it.report).length;
+  document.getElementById('wsCount').textContent = t('selectedCount', state.items.length);
+
+  const runBtn = document.getElementById('runBtn');
+  if (state.running) {
+    if (!runBtn.dataset.lockedWidth) {
+      const w = Math.ceil(runBtn.getBoundingClientRect().width);
+      if (w > 0) {
+        runBtn.style.minWidth = `${w}px`;
+        runBtn.dataset.lockedWidth = '1';
+      }
+    }
+    runBtn.disabled = true;
+    runBtn.innerHTML = `<span class="spinner" aria-hidden="true"></span><span>${esc(t('btnProcessing'))}</span>`;
+  } else {
+    runBtn.disabled = false;
+    runBtn.style.minWidth = '';
+    delete runBtn.dataset.lockedWidth;
+    runBtn.textContent = t('btnProcess');
+  }
+
+  document.getElementById('addMoreBtn').disabled = state.running;
+  document.getElementById('clearBtn').disabled = state.running;
+  // ZIP download appears only when >= 2 images have been processed
+  document.getElementById('downloadAllBtn').style.display = (doneCount >= 2 && state.runtime !== 'desktop') ? 'inline-flex' : 'none';
 }
 
 function renderWorkspace() {
   const wrap = document.getElementById('workspaceWrap');
   const hasItems = state.items.length > 0;
   wrap.classList.toggle('visible', hasItems);
+  syncDocumentTitle();
   if (!hasItems) return;
 
-  const doneCount = state.items.filter(it => it.report).length;
-  const hasDone = doneCount > 0;
-  document.getElementById('wsCount').textContent = t('selectedCount', state.items.length);
-  const runBtn = document.getElementById('runBtn');
-  runBtn.disabled = state.running;
-  runBtn.textContent = state.running ? t('btnProcessing') : t('btnProcess');
-  // Show ZIP batch download ONLY when 2 or more processed images exist; < 2 images use single-file download
-  document.getElementById('downloadAllBtn').style.display = (doneCount >= 2 && state.runtime !== 'desktop') ? 'inline-flex' : 'none';
-  document.getElementById('exportCsvBtn').style.display = hasDone ? 'inline-flex' : 'none';
-
+  syncToolbarControls();
   const listEl = document.getElementById('itemList');
-  listEl.innerHTML = state.items.map((it, idx) => {
-    const ins = it.inspection;
-    const rep = it.report;
-    const name = rep ? rep.filename : (ins ? ins.filename : (it.path.split(/[\\/]/).pop() || 'image'));
-    const dims = ins ? `${ins.width}×${ins.height}` : '';
+  listEl.innerHTML = state.items.map((it, idx) => buildItemCardHtml(it, idx)).join('');
+  bindCardEvents(listEl);
 
-    let badgeCls = '';
-    let badgeTxt = t('statusPending');
-    let lineTxt = ins ? t('hiddenTagsFound', ins.removable_count) : (it.error || t('statusError'));
-
-    if (it.working) {
-      badgeTxt = t('statusWorking');
-    } else if (it.error) {
-      badgeCls = 'fail';
-      badgeTxt = t('statusError');
-      lineTxt = it.error;
-    } else if (rep) {
-      if (rep.passed) {
-        badgeCls = 'pass';
-        badgeTxt = t('statusDone');
-        const markRemoved = Boolean(rep.corner_mark && rep.corner_mark.removed);
-        lineTxt = t('cleanedSummary', rep.metadata_summary.found_removable_count, markRemoved);
-      } else {
-        badgeCls = 'fail';
-        badgeTxt = t('statusKept');
-        lineTxt = rep.browser_444_hint ? t('kept444Hint') : t('keptSummary');
-      }
-    }
-
-    const thumbHtml = it.thumbUrl
-      ? `<img class="item-thumb" src="${it.thumbUrl}" alt="" />`
-      : `<div class="item-thumb" aria-hidden="true"></div>`;
-
-    let primaryActions = '';
-    if (rep) {
-      const canDl = Boolean(it.outputBlob) || (state.runtime === 'localhost' && rep.output_path);
-      if (rep.browser_444_hint && state.runtime === 'browser') {
-        primaryActions += `<button class="btn btn-primary btn-sm js-retry-png" data-idx="${idx}" type="button">${esc(t('btnRetryPng'))}</button>`;
-      } else if (canDl) {
-        primaryActions += `<button class="btn btn-primary btn-sm js-dl-one" data-idx="${idx}" type="button">${esc(t('btnDownload'))}</button>`;
-      }
-      if (it.file && (it.outputBlob || it.afterServerUrl)) {
-        primaryActions += `<button class="btn btn-secondary btn-sm js-compare" data-idx="${idx}" type="button">${esc(t('btnCompare'))}</button>`;
-      }
-    }
-
-    const metaToggleLabel = it.expandedMode === 'meta' ? t('btnHideDetails') : t('btnViewMeta');
-    const techToggleLabel = it.expandedMode === 'tech' ? t('btnHideDetails') : t('btnTechDetails');
-    const subLinks = [];
-    if (ins) subLinks.push(`<button class="text-toggle js-toggle-meta" data-idx="${idx}" type="button">${esc(metaToggleLabel)}</button>`);
-    if (rep) subLinks.push(`<button class="text-toggle js-toggle-tech" data-idx="${idx}" type="button">${esc(techToggleLabel)}</button>`);
-
-    return `
-      <div class="item-card" data-idx="${idx}">
-        <div class="item-main">
-          ${thumbHtml}
-          <div class="item-info">
-            <div class="item-head-row">
-              <span class="item-name" title="${esc(name)}">${esc(name)}</span>
-              ${dims ? `<span style="font-size:12px;color:var(--ink-muted)">${dims}</span>` : ''}
-              <span class="pill-status ${badgeCls}">${esc(badgeTxt)}</span>
-              ${rep && rep.elapsed_ms ? `<span class="item-time-tag">${(rep.elapsed_ms / 1000).toFixed(1)}s</span>` : ''}
-            </div>
-            <div class="item-meta-line">${esc(lineTxt)}</div>
-          </div>
-          <div class="item-actions">${primaryActions}</div>
-        </div>
-        ${subLinks.length ? `<div class="item-sub-actions">${subLinks.join('')}</div>` : ''}
-        ${renderDrawerHtml(it)}
-      </div>`;
-  }).join('');
-
-  listEl.querySelectorAll('.js-dl-one').forEach(b => b.addEventListener('click', () => downloadItemOutput(state.items[Number(b.dataset.idx)])));
-  listEl.querySelectorAll('.js-compare').forEach(b => b.addEventListener('click', () => openCompareModal(state.items[Number(b.dataset.idx)])));
-  listEl.querySelectorAll('.js-toggle-meta').forEach(b => b.addEventListener('click', () => {
-    const it = state.items[Number(b.dataset.idx)];
-    it.expandedMode = it.expandedMode === 'meta' ? null : 'meta';
-    renderWorkspace();
-  }));
-  listEl.querySelectorAll('.js-toggle-tech').forEach(b => b.addEventListener('click', () => {
-    const it = state.items[Number(b.dataset.idx)];
-    it.expandedMode = it.expandedMode === 'tech' ? null : 'tech';
-    renderWorkspace();
-  }));
-  listEl.querySelectorAll('.js-dl-json').forEach(b => b.addEventListener('click', () => {
-    const card = b.closest('.item-card');
-    const it = state.items[Number(card.dataset.idx)];
-    if (!it.report) return;
-    const stem = it.report.filename.replace(/\.[^.]+$/, '');
-    downloadBlob(new Blob([JSON.stringify(it.report, null, 2)], { type: 'application/json' }), `${stem}_report.json`);
-  }));
-  listEl.querySelectorAll('.js-retry-png').forEach(b => b.addEventListener('click', async () => {
-    if (state.running) return;
-    const it = state.items[Number(b.dataset.idx)];
-    if (!it.file) return;
-    state.running = true;
-    it.working = true;
-    renderWorkspace();
-    try {
-      const { outputBlob, report } = await processInBrowserOptimized(it.file, state.preset, { forcePng: true });
-      it.outputBlob = outputBlob;
-      it.report = report;
-    } catch (err) {
-      it.error = String(err);
-    }
-    it.working = false;
-    state.running = false;
-    renderWorkspace();
-  }));
+  // Clear one-shot finish reveal flag after DOM paint so later toggles don't replay it
+  for (const it of state.items) {
+    if (it.justFinished) it.justFinished = false;
+  }
 }
 
 function setProgress(visible, text = '', pct = 0) {
+  const clamped = Math.max(0, Math.min(100, Math.round(pct)));
   document.getElementById('wsProgress').classList.toggle('visible', visible);
   document.getElementById('progressText').textContent = text;
-  document.getElementById('progressPct').textContent = `${pct}%`;
-  document.getElementById('progressFill').style.width = `${pct}%`;
+  document.getElementById('progressPct').textContent = `${clamped}%`;
+  document.getElementById('progressFill').style.width = `${clamped}%`;
 }
 
 window.onBatchProgress = function (idx, total, filename, report) {
-  setProgress(true, t('progressLabel', idx, total, filename), Math.round((idx / Math.max(1, total)) * 100));
+  const pct = Math.round((idx / Math.max(1, total)) * 100);
+  setProgress(true, t('progressSingle', t('stageLabel', 'encode'), filename || ''), pct);
   if (report) {
-    const match = state.items.find(it => it.path === report.input_path);
-    if (match) {
+    const matchIdx = state.items.findIndex(it => it.path === report.input_path);
+    if (matchIdx >= 0) {
+      const match = state.items[matchIdx];
       match.working = false;
+      match.progress = 100;
       match.report = report;
+      match.justFinished = true;
       if (state.runtime === 'localhost' && report.output_path) {
         match.afterServerUrl = `/api/file?path=${encodeURIComponent(report.output_path)}&t=${Date.now()}`;
       }
+      syncToolbarControls();
+      replaceCardInPlace(matchIdx);
+      match.justFinished = false;
+      syncDocumentTitle();
     }
-    renderWorkspace();
   }
 };
 
@@ -958,6 +1103,7 @@ window.onBatchDone = function (summary) {
     const match = state.items.find(it => it.path === rep.input_path);
     if (match) {
       match.working = false;
+      match.progress = 100;
       match.report = rep;
       if (state.runtime === 'localhost' && rep.output_path) {
         match.afterServerUrl = `/api/file?path=${encodeURIComponent(rep.output_path)}&t=${Date.now()}`;
@@ -969,111 +1115,155 @@ window.onBatchDone = function (summary) {
 
 document.getElementById('runBtn').addEventListener('click', async () => {
   if (state.running || !state.items.length) return;
-  state.running = true;
-  state.items.forEach(it => { it.working = true; });
-  renderWorkspace();
-  setProgress(true, t('btnProcessing'), 5);
+  clearUndoState(true);
 
   if (state.runtime === 'desktop') {
+    state.running = true;
+    state.items.forEach(it => { it.working = true; it.progress = 8; it.stage = 'decode'; });
+    renderWorkspace();
+    setProgress(true, t('stageLabel', 'decode'), 8);
     await window.pywebview.api.start_batch(state.items.map(i => i.path), state.outputDir, state.preset);
     return;
   }
 
   if (state.runtime === 'localhost') {
-    const outVal = document.getElementById('outputPath').value.trim();
-    const resp = await fetch('/api/process', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        paths: state.items.map(i => i.path),
-        output_dir: outVal || state.defaultOutputDir,
-        preset: state.preset,
-      }),
-    });
-    const data = await resp.json();
-    if (!data.job_id) {
+    state.running = true;
+    state.items.forEach(it => { it.working = true; it.progress = 8; it.stage = 'decode'; });
+    renderWorkspace();
+    setProgress(true, t('stageLabel', 'decode'), 8);
+    const outInput = document.getElementById('outputPath');
+    const outVal = outInput.value.trim();
+    outInput.value = outVal;
+    try {
+      const resp = await fetch('/api/process', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          paths: state.items.map(i => i.path),
+          output_dir: outVal || state.defaultOutputDir,
+          preset: state.preset,
+        }),
+      });
+      const data = await resp.json();
+      if (!data.job_id) throw new Error('No job id');
+      const poll = async () => {
+        const jr = await fetch(`/api/jobs/${data.job_id}`);
+        const job = await jr.json();
+        if (job.reports && job.reports.length) {
+          const lastRep = job.reports[job.reports.length - 1];
+          window.onBatchProgress(job.idx, job.total, job.current_file || lastRep.filename, lastRep);
+        }
+        if (job.status === 'done' && job.summary) { window.onBatchDone(job.summary); return; }
+        if (job.status === 'error') {
+          state.running = false;
+          state.items.forEach(it => { it.working = false; });
+          setProgress(false);
+          renderWorkspace();
+          return;
+        }
+        setTimeout(poll, 220);
+      };
+      setTimeout(poll, 160);
+    } catch (err) {
       state.running = false;
-      state.items.forEach(it => { it.working = false; });
+      state.items.forEach(it => { it.working = false; it.error = String(err && err.message ? err.message : err); });
       setProgress(false);
       renderWorkspace();
-      return;
     }
-    const poll = async () => {
-      const jr = await fetch(`/api/jobs/${data.job_id}`);
-      const job = await jr.json();
-      if (job.reports && job.reports.length) {
-        const lastRep = job.reports[job.reports.length - 1];
-        window.onBatchProgress(job.idx, job.total, job.current_file || lastRep.filename, lastRep);
-      }
-      if (job.status === 'done' && job.summary) { window.onBatchDone(job.summary); return; }
-      if (job.status === 'error') {
-        state.running = false;
-        state.items.forEach(it => { it.working = false; });
-        setProgress(false);
-        renderWorkspace();
-        return;
-      }
-      setTimeout(poll, 250);
-    };
-    setTimeout(poll, 180);
     return;
   }
 
-  // True Multi-Core Adaptive Web Worker Pool (Desktop up to 4 cores, Mobile memory-safe 1-2 cores)
+  // Browser local multi-core pool with live monotonic stage progress
   const todo = [];
-  for (const it of state.items) {
+  for (let idx = 0; idx < state.items.length; idx++) {
+    const it = state.items[idx];
     if (!it.file || it.error || (it.report && it.report.passed && it.report.preset_key === state.preset)) {
       it.working = false;
     } else {
-      todo.push(it);
+      it.working = true;
+      it.progress = 2;
+      it.stage = 'decode';
+      it.justFinished = false;
+      todo.push({ it, idx });
     }
   }
 
   const total = todo.length;
-  if (total > 0) {
-    const poolSize = computePoolSize(todo);
-    const pool = ensureWorkerPool(poolSize);
-    const concurrency = pool.length > 0 ? pool.length : 1;
-    let nextIdx = 0;
-    let doneCount = 0;
+  if (total === 0) return;
 
-    setProgress(
-      true,
-      concurrency > 1 ? t('progressParallel', 0, total, concurrency) : t('progressLabel', 1, total, todo[0].file.name),
-      5
-    );
+  state.running = true;
+  renderWorkspace();
 
-    const runWorkerSlot = async (slotIdx) => {
-      const worker = pool[slotIdx] || null;
-      while (nextIdx < total) {
-        const myIdx = nextIdx++;
-        const it = todo[myIdx];
-        try {
-          const { outputBlob, report } = await processInBrowserOptimized(it.file, state.preset, {}, worker);
-          it.outputBlob = outputBlob;
-          it.report = report;
-        } catch (err) {
-          it.error = String(err && err.message ? err.message : err);
-        }
-        it.working = false;
-        doneCount++;
-        const pct = Math.round((doneCount / total) * 100);
-        setProgress(
-          true,
-          concurrency > 1 ? t('progressParallel', doneCount, total, concurrency) : t('progressLabel', doneCount, total, it.file.name),
-          pct
+  const poolSize = computePoolSize(todo.map(x => x.it));
+  const pool = ensureWorkerPool(poolSize);
+  const concurrency = pool.length > 0 ? pool.length : 1;
+  let nextCursor = 0;
+  let doneCount = 0;
+  let lastBatchPct = 2;
+
+  const updateGlobalProgress = (activeItem, activeStage) => {
+    let sumPct = 0;
+    for (const entry of todo) sumPct += entry.it.progress;
+    const avgPct = Math.round(sumPct / total);
+    if (avgPct > lastBatchPct) lastBatchPct = avgPct;
+    const stageText = t('stageLabel', activeStage || 'decode');
+    const label = total === 1
+      ? t('progressSingle', stageText, activeItem.file.name)
+      : t('progressParallel', doneCount, total, concurrency, stageText);
+    setProgress(true, label, lastBatchPct);
+  };
+
+  updateGlobalProgress(todo[0].it, 'decode');
+
+  const runWorkerSlot = async (slotIdx) => {
+    const worker = pool[slotIdx] || null;
+    while (nextCursor < total) {
+      const { it, idx } = todo[nextCursor++];
+      try {
+        const { outputBlob, afterThumbBlob, report } = await processInBrowserOptimized(
+          it.file,
+          state.preset,
+          {},
+          worker,
+          (pct, stage) => {
+            it.progress = Math.max(it.progress, pct);
+            it.stage = stage;
+            patchCardProgressDOM(idx, it);
+            updateGlobalProgress(it, stage);
+          }
         );
-        renderWorkspace();
+        it.outputBlob = outputBlob;
+        if (afterThumbBlob) {
+          if (it.afterThumbUrl) URL.revokeObjectURL(it.afterThumbUrl);
+          it.afterThumbUrl = URL.createObjectURL(afterThumbBlob);
+        }
+        it.report = report;
+        it.justFinished = true;
+        if (report && report.passed) state.hasUnsavedDownloads = true;
+      } catch (err) {
+        it.error = String(err && err.message ? err.message : err);
       }
-    };
+      it.working = false;
+      it.progress = 100;
+      it.stage = 'done';
+      doneCount++;
+      syncToolbarControls();
+      replaceCardInPlace(idx);
+      it.justFinished = false;
+      updateGlobalProgress(it, 'done');
+      syncDocumentTitle();
+    }
+  };
 
-    await Promise.all(Array.from({ length: concurrency }, (_, s) => runWorkerSlot(s)));
-    schedulePoolIdleCleanup();
-  }
+  await Promise.all(Array.from({ length: concurrency }, (_, s) => runWorkerSlot(s)));
+  schedulePoolIdleCleanup();
 
   state.running = false;
-  setProgress(false);
-  renderWorkspace();
+  syncToolbarControls();
+  // Brief smooth completion hold at 100% before collapsing progress bar
+  setTimeout(() => {
+    if (!state.running) setProgress(false);
+  }, 420);
 });
 
 window.addEventListener('pywebviewready', () => { detectRuntime(); applyLanguage(); });

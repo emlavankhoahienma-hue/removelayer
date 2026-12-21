@@ -4,22 +4,16 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>RemoveLayer — Làm sạch ảnh trước khi chia sẻ</title>
-  <meta name="description" content="Làm sạch metadata ẩn (EXIF, XMP, IPTC, C2PA), giữ nguyên ICC/DPI và tự kiểm định chất lượng ảnh trực tiếp trên thiết bị của bạn." />
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111318'/%3E%3Cpath d='M16 7L7 12l9 5 9-5-9-5zm-9 9l9 5 9-5m-18 4l9 5 9-5' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="./styles.css?v=10" />
+  <meta name="description" content="Tự động xóa watermark góc, làm sạch metadata ẩn (EXIF, XMP, IPTC, C2PA), giữ nguyên độ nét và màu gốc trực tiếp trên thiết bị của bạn." />
+  <link rel="icon" type="image/png" href="./favicon.png?v=11" />
+  <link rel="stylesheet" href="./styles.css?v=11" />
 </head>
 <body>
   <header class="site-header">
     <div class="container header-inner">
       <div class="header-left">
         <a class="brand" href="#top">
-          <span class="brand-mark" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
-              <polyline points="2 12 12 17 22 12"></polyline>
-              <polyline points="2 17 12 22 22 17"></polyline>
-            </svg>
-          </span>
+          <img class="brand-logo" src="./logo.png?v=11" alt="RemoveLayer" width="30" height="30" />
           <span>RemoveLayer</span>
         </a>
         <nav class="nav-links" aria-label="Main navigation">
@@ -29,18 +23,13 @@
       </div>
 
       <div class="header-right">
-        <a class="icon-pill" href="https://github.com/emlavankhoahienma-hue/removelayer" target="_blank" rel="noopener" aria-label="GitHub repository">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <a class="header-action" href="https://github.com/emlavankhoahienma-hue/removelayer" target="_blank" rel="noopener" aria-label="GitHub repository">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/>
           </svg>
           <span class="hide-xs" data-i18n="navGithub">GitHub</span>
         </a>
-        <button id="headerLangBtn" class="icon-pill" type="button" aria-label="Switch language">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="10"></circle>
-            <line x1="2" y1="12" x2="22" y2="12"></line>
-            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
-          </svg>
+        <button id="headerLangBtn" class="header-action" type="button" aria-label="Switch language">
           <span id="headerLangLabel">VI</span>
         </button>
       </div>
@@ -50,82 +39,55 @@
   <main id="top">
     <section class="hero">
       <div class="container">
-        <h1 data-i18n="heroTitle">Làm sạch ảnh trước khi chia sẻ</h1>
-        <p class="hero-sub" data-i18n="heroSub">
-          Xóa thông tin ẩn trong file, giữ nguyên độ nét và màu gốc. Mọi thứ xử lý trực tiếp trên thiết bị của bạn.
-        </p>
-
-        <div class="preset-shell">
-          <div id="presetControl" class="segmented" role="radiogroup" aria-label="Quality preset">
-            <div id="segIndicator" class="seg-indicator" aria-hidden="true"></div>
-            <button class="seg-btn" data-preset="high_fidelity" data-idx="0" type="button" data-i18n="presetHigh">Giữ nét nhất</button>
-            <button class="seg-btn active" data-preset="balanced" data-idx="1" type="button" data-i18n="presetBalanced">Cân bằng</button>
-            <button class="seg-btn" data-preset="strong" data-idx="2" type="button" data-i18n="presetStrong">Xử lý mạnh</button>
-            <button class="seg-btn" data-preset="deep" data-idx="3" type="button" data-i18n="presetDeep">Khử sâu</button>
-          </div>
-          <p id="presetDesc" class="preset-caption" data-i18n="presetDescBalanced">
-            Cân bằng giữa chất lượng hiển thị sắc nét và mức làm sạch tín hiệu.
+        <div class="hero-head">
+          <h1 data-i18n="heroTitle">Làm sạch ảnh trước khi chia sẻ</h1>
+          <p class="hero-sub" data-i18n="heroSub">
+            Tự động xóa watermark góc, lọc metadata ẩn và tối ưu tín hiệu pixel trực tiếp trên thiết bị. Giữ nguyên độ nét và màu gốc.
           </p>
         </div>
 
-        <div id="dropzoneWrap" class="dropzone-wrap">
-          <div id="dropzone" class="dropzone" role="region" aria-label="Image upload dropzone">
-            <div class="dropzone-scrim"></div>
-            <div class="dropzone-inner">
-              <button id="pickFilesBtn" class="cta-upload" type="button">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true">
-                  <line x1="12" y1="5" x2="12" y2="19"></line>
-                  <line x1="5" y1="12" x2="19" y2="12"></line>
-                </svg>
-                <span data-i18n="pickImages">Chọn ảnh</span>
-              </button>
-              <button id="pickFolderBtn" class="folder-link" type="button" data-i18n="pickFolder">hoặc chọn cả thư mục</button>
-              <input id="webFileInput" type="file" multiple accept=".jpg,.jpeg,.png,.webp,.tif,.tiff,.bmp,image/*" hidden />
-              <input id="webFolderInput" type="file" webkitdirectory directory multiple hidden />
-              <p class="dropzone-hint" data-i18n="dropHint">Kéo thả một hoặc nhiều ảnh vào khung này</p>
-              <p class="dropzone-formats" data-i18n="dropFormats">Hỗ trợ JPEG, PNG, WebP · Không tải ảnh lên máy chủ</p>
+        <div id="dropzone" class="dropzone" role="region" aria-label="Image upload dropzone">
+          <div class="dropzone-inner">
+            <p class="dropzone-title" data-i18n="dropHint">Kéo thả một hoặc nhiều ảnh vào đây</p>
+            <p class="dropzone-hint" data-i18n="dropFormats">Hỗ trợ JPEG, PNG, WebP · Xử lý 100% cục bộ, không tải ảnh lên máy chủ</p>
+            <div class="dropzone-actions">
+              <button id="pickFilesBtn" class="btn btn-primary" type="button" data-i18n="pickImages">Chọn ảnh</button>
+              <button id="pickFolderBtn" class="btn btn-secondary" type="button" data-i18n="pickFolder">Chọn cả thư mục</button>
             </div>
+            <input id="webFileInput" type="file" multiple accept=".jpg,.jpeg,.png,.webp,.tif,.tiff,.bmp,image/*" hidden />
+            <input id="webFolderInput" type="file" webkitdirectory directory multiple hidden />
           </div>
         </div>
 
         <div id="localOutputBar" class="local-bar">
-          <label for="outputPath" data-i18n="outputFolderLabel">Thư mục xuất</label>
-          <input id="outputPath" type="text" placeholder="image_prep_output" />
-          <button id="pickOutBtn" class="btn btn-secondary btn-sm" type="button" style="display:none" data-i18n="btnChange">Đổi</button>
-          <button id="openOutBtn" class="btn btn-secondary btn-sm" type="button" data-i18n="btnOpenFolder">Mở thư mục</button>
+          <label class="field-label" for="outputPath" data-i18n="outputFolderLabel">Thư mục xuất (tùy chọn)</label>
+          <p class="field-hint" data-i18n="outputFolderHint">Ảnh đã làm sạch được lưu thành bản sao mới trong thư mục này, không ghi đè ảnh gốc.</p>
+          <div class="field-row">
+            <input id="outputPath" class="text-input" type="text" name="output_dir" spellcheck="false" autocomplete="off" />
+            <button id="pickOutBtn" class="btn btn-secondary" type="button" style="display:none" data-i18n="btnChange">Đổi thư mục</button>
+            <button id="openOutBtn" class="btn btn-secondary" type="button" data-i18n="btnOpenFolder">Mở thư mục</button>
+          </div>
         </div>
 
-        <div id="coreNotice" class="core-notice"></div>
+        <div id="coreNotice" class="core-notice" role="status" aria-live="polite"></div>
 
-        <div id="factsRow" class="facts-row">
+        <div id="undoBar" class="undo-bar" role="status" aria-live="polite">
+          <span id="undoText"></span>
+          <button id="undoBtn" class="btn btn-secondary btn-sm" type="button" data-i18n="btnUndo">Hoàn tác</button>
+        </div>
+
+        <div class="facts-row">
           <div class="fact-item">
-            <span class="fact-icon" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
-                <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
-              </svg>
-            </span>
             <span class="fact-title" data-i18n="fact1Title">100% cục bộ</span>
             <span class="fact-sub" data-i18n="fact1Sub">Ảnh không rời khỏi thiết bị</span>
           </div>
           <div class="fact-item">
-            <span class="fact-icon" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="12" cy="12" r="10"></circle>
-                <path d="M9 12l2 2 4-4"></path>
-              </svg>
-            </span>
             <span class="fact-title" data-i18n="fact2Title">Giữ màu &amp; độ nét</span>
-            <span class="fact-sub" data-i18n="fact2Sub">Bảo toàn ICC, DPI, nền trong suốt</span>
+            <span class="fact-sub" data-i18n="fact2Sub">Bảo toàn ICC, DPI, alpha</span>
           </div>
           <div class="fact-item">
-            <span class="fact-icon" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
-              </svg>
-            </span>
             <span class="fact-title" data-i18n="fact3Title">An toàn file gốc</span>
-            <span class="fact-sub" data-i18n="fact3Sub">Không ghi đè, lỗi tự trả về gốc</span>
+            <span class="fact-sub" data-i18n="fact3Sub">Không ghi đè, lỗi tự giữ gốc</span>
           </div>
         </div>
 
@@ -142,74 +104,72 @@
       <div id="workspaceWrap" class="workspace-wrap">
         <div class="workspace-card">
           <div class="ws-toolbar">
-            <div class="ws-toolbar-left">
+            <div class="ws-toolbar-primary">
+              <button id="runBtn" class="btn btn-primary" type="button" data-i18n="btnProcess">Làm sạch ảnh</button>
+              <button id="downloadAllBtn" class="btn btn-secondary" type="button" style="display:none" data-i18n="btnDownloadAll">Tải tất cả (.zip)</button>
+            </div>
+            <div class="ws-toolbar-meta">
               <span id="wsCount" class="ws-count">0 ảnh đã chọn</span>
               <button id="addMoreBtn" class="btn btn-ghost btn-sm" type="button" data-i18n="btnAddMore">Thêm ảnh</button>
-              <button id="clearBtn" class="btn btn-ghost btn-sm" type="button" data-i18n="btnClear">Xóa hết</button>
-            </div>
-            <div class="ws-toolbar-right">
-              <button id="exportCsvBtn" class="btn btn-secondary btn-sm" type="button" style="display:none" data-i18n="btnExportCsv">Tải báo cáo CSV</button>
-              <button id="downloadAllBtn" class="btn btn-secondary btn-sm" type="button" style="display:none" data-i18n="btnDownloadAll">Tải tất cả (.zip)</button>
-              <button id="runBtn" class="btn btn-primary btn-sm" type="button" data-i18n="btnProcess">Xử lý ngay</button>
+              <button id="clearBtn" class="btn btn-ghost btn-sm" type="button" data-i18n="btnClear">Xóa danh sách</button>
             </div>
           </div>
 
-          <div id="wsProgress" class="ws-progress">
+          <div id="wsProgress" class="ws-progress" role="status" aria-live="polite">
             <div class="ws-progress-top">
-              <span id="progressText">Đang xử lý...</span>
-              <span id="progressPct">0%</span>
+              <span class="ws-progress-label">
+                <span class="spinner" aria-hidden="true"></span>
+                <span id="progressText">Đang xử lý…</span>
+              </span>
+              <span id="progressPct" class="ws-progress-pct">0%</span>
             </div>
             <div class="progress-track">
               <div id="progressFill" class="progress-fill"></div>
             </div>
           </div>
 
-          <div id="itemList" class="item-list"></div>
+          <div id="itemList" class="item-list" aria-live="polite"></div>
 
           <div class="ws-footer-note" data-i18n="honestShort">
-            Chỉ báo cáo số liệu đo thực tế (metadata trên file đích &amp; chỉ số chất lượng ảnh). Không tuyên bố xác minh bộ dò watermark bên thứ ba.
+            Chỉ báo cáo dữ liệu đo được thực tế trên tệp đích (metadata đã xóa, watermark góc đã tẩy và độ nét đạt ngưỡng). Không tuyên bố xác minh bộ dò bên thứ ba.
           </div>
         </div>
       </div>
     </section>
 
-    <section id="how" class="band-alt">
+    <section id="how" class="band">
       <div class="container">
-        <div class="section-head">
-          <h2 class="section-title" data-i18n="howTitle">Gọn nhẹ trong 3 bước</h2>
-          <p class="section-sub" data-i18n="howSub">Không cần đăng nhập, không tải ảnh lên mạng, tự kiểm tra lại trên chính file xuất ra.</p>
-        </div>
-        <div class="steps-grid">
+        <h2 class="section-title" data-i18n="howTitle">Cách hoạt động</h2>
+        <p class="section-sub" data-i18n="howSub">Không cần đăng nhập, chạy đa nhân trực tiếp trong trình duyệt và kiểm định lại ngay trên tệp xuất ra.</p>
+        <div class="steps-list">
           <div class="step-card">
-            <span class="step-badge" data-i18n="step1Tag">Bước 1</span>
+            <span class="step-kicker" data-i18n="step1Tag">Bước 1</span>
             <h3 data-i18n="step1Title">Chọn ảnh hoặc cả thư mục</h3>
-            <p data-i18n="step1Desc">Kéo thả một hoặc nhiều ảnh. Công cụ đọc sẵn thông tin EXIF, XMP, IPTC, C2PA đang ẩn trong file để bạn xem trước nếu cần.</p>
+            <p data-i18n="step1Desc">Đọc sẵn các thẻ EXIF, XMP, IPTC và C2PA đang có trong ảnh để bạn xem trước nếu cần.</p>
           </div>
           <div class="step-card">
-            <span class="step-badge" data-i18n="step2Tag">Bước 2</span>
-            <h3 data-i18n="step2Title">Tự điều chỉnh theo từng ảnh</h3>
-            <p data-i18n="step2Desc">Chuẩn hóa hướng ảnh, điều chỉnh tín hiệu pixel thích ứng theo vùng phẳng và chi tiết riêng của ảnh, đồng thời lọc sạch metadata sau khi xuất.</p>
+            <span class="step-kicker" data-i18n="step2Tag">Bước 2</span>
+            <h3 data-i18n="step2Title">Xóa watermark &amp; xử lý sâu tự động</h3>
+            <p data-i18n="step2Desc">Chuẩn hóa hướng ảnh, tự tẩy watermark trên cả nền tối lẫn nền trắng, xử lý đa tầng bảo toàn độ nét và lọc sạch metadata sau khi mã hóa.</p>
           </div>
           <div class="step-card">
-            <span class="step-badge" data-i18n="step3Tag">Bước 3</span>
-            <h3 data-i18n="step3Title">Kiểm định tự động &amp; tải về</h3>
-            <p data-i18n="step3Desc">Ảnh phải đạt ngưỡng độ nét và sai lệch màu (đo riêng cả vùng trời/nền trơn) mới được xuất. Nếu không đạt, công cụ giữ nguyên bản gốc.</p>
+            <span class="step-kicker" data-i18n="step3Tag">Bước 3</span>
+            <h3 data-i18n="step3Title">Tự kiểm định &amp; tải về</h3>
+            <p data-i18n="step3Desc">Kiểm tra tự động sai lệch màu, banding vùng phẳng và độ nét. Nếu không đạt ngưỡng an toàn, công cụ tự giữ nguyên bản gốc.</p>
           </div>
         </div>
       </div>
     </section>
 
-    <section id="faq" class="band-white">
+    <section id="faq" class="band">
       <div class="container">
-        <div class="section-head left">
-          <h2 class="section-title" data-i18n="faqTitle">Câu hỏi thường gặp</h2>
-        </div>
+        <h2 class="section-title" data-i18n="faqTitle">Câu hỏi thường gặp</h2>
         <div class="faq-list">
           <div class="faq-item open">
             <button class="faq-q" type="button">
               <span data-i18n="faq1Q">Ảnh của tôi có bị gửi lên máy chủ nào không?</span>
               <span class="faq-toggle" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
               </span>
             </button>
             <div class="faq-a"><div class="faq-a-inner"><p data-i18n="faq1A"></p></div></div>
@@ -218,7 +178,7 @@
             <button class="faq-q" type="button">
               <span data-i18n="faq2Q">Xử lý xong ảnh có bị mờ, bệt màu hay đổi kích thước không?</span>
               <span class="faq-toggle" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
               </span>
             </button>
             <div class="faq-a"><div class="faq-a-inner"><p data-i18n="faq2A"></p></div></div>
@@ -227,7 +187,7 @@
             <button class="faq-q" type="button">
               <span data-i18n="faq3Q">Công cụ có cam kết xóa sạch 100% watermark ẩn không?</span>
               <span class="faq-toggle" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
               </span>
             </button>
             <div class="faq-a"><div class="faq-a-inner"><p data-i18n="faq3A"></p></div></div>
@@ -236,7 +196,7 @@
             <button class="faq-q" type="button">
               <span data-i18n="faq4Q">Vì sao đôi khi một ảnh báo "Giữ ảnh gốc"?</span>
               <span class="faq-toggle" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
               </span>
             </button>
             <div class="faq-a"><div class="faq-a-inner"><p data-i18n="faq4A"></p></div></div>
@@ -251,22 +211,15 @@
       <div class="footer-left">
         <div class="footer-icons">
           <a class="footer-icon-link" href="https://github.com/emlavankhoahienma-hue/removelayer" target="_blank" rel="noopener" title="GitHub Repository" aria-label="GitHub Repository">
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/>
             </svg>
           </a>
           <a class="footer-icon-link" href="https://github.com/emlavankhoahienma-hue/removelayer/issues" target="_blank" rel="noopener" title="GitHub Issues" aria-label="GitHub Issues">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="12" cy="12" r="10"></circle>
               <line x1="12" y1="8" x2="12" y2="12"></line>
               <line x1="12" y1="16" x2="12.01" y2="16"></line>
-            </svg>
-          </a>
-          <a class="footer-icon-link" href="https://emlavankhoahienma-hue.github.io/removelayer/" target="_blank" rel="noopener" title="RemoveLayer Web App" aria-label="RemoveLayer Web App">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="10"></circle>
-              <line x1="2" y1="12" x2="22" y2="12"></line>
-              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
             </svg>
           </a>
         </div>
@@ -288,28 +241,23 @@
         </p>
       </div>
 
-      <button id="footerLangBtn" class="lang-pill" type="button" aria-label="Toggle language">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="12" cy="12" r="10"></circle>
-          <line x1="2" y1="12" x2="22" y2="12"></line>
-          <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
-        </svg>
+      <button id="footerLangBtn" class="header-action" type="button" aria-label="Toggle language">
         <span id="footerLangLabel" data-i18n="langButton">Tiếng Việt</span>
       </button>
     </div>
   </footer>
 
-  <!-- Before / After Compare Modal -->
+  <!-- Before / After Compare & Manual Spot Removal Modal -->
   <div id="compareModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="compareTitle">
-    <div class="modal-box wide">
+    <div class="modal-box">
       <div class="modal-head">
         <h2 id="compareTitle" data-i18n="compareTitle">So sánh trước và sau xử lý</h2>
-        <button id="closeCompareBtn" class="btn btn-ghost btn-sm" type="button" data-i18n="modalClose">Đóng</button>
+        <button id="closeCompareBtn" class="btn btn-secondary btn-sm" type="button" data-i18n="modalClose">Đóng</button>
       </div>
       <div id="compareBody" class="modal-body"></div>
     </div>
   </div>
 
-  <script type="module" src="./app.js?v=10"></script>
+  <script type="module" src="./app.js?v=11"></script>
 </body>
 </html>
