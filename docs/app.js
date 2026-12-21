@@ -1,6 +1,6 @@
-import { inspectBrowserFile, processBrowserFile, applyManualRemovalToBuffer } from './engine.js?v=11';
-import { TRANSLATIONS } from './i18n.js?v=11';
-import { buildZipBlob } from './zip.js?v=11';
+import { inspectBrowserFile, processBrowserFile, applyManualRemovalToBuffer } from './engine.js?v=12';
+import { TRANSLATIONS } from './i18n.js?v=12';
+import { buildZipBlob } from './zip.js?v=12';
 
 const isDesktop = () => Boolean(window.pywebview && window.pywebview.api);
 const webSessionId = 's_' + Math.random().toString(36).slice(2, 10);
@@ -55,7 +55,7 @@ function schedulePoolIdleCleanup() {
 }
 
 function createPoolWorker() {
-  const w = new Worker('./worker.js?v=11', { type: 'module' });
+  const w = new Worker('./worker.js?v=12', { type: 'module' });
   w.onmessage = (e) => {
     const data = e.data || {};
     const job = workerPending.get(data.id);
@@ -158,7 +158,7 @@ function detectInitialLang() {
 const state = {
   lang: detectInitialLang(),
   runtime: 'browser',
-  preset: 'deep', // Strongest detail-preserving pipeline always active
+  preset: 'deep', // Automatically uses strongest detail-preserving pipeline
   defaultOutputDir: '',
   outputDir: '',
   lastBatchDir: '',
@@ -184,19 +184,6 @@ function esc(str) {
     .replace(/"/g, '&quot;');
 }
 
-function formatErrorLine(raw) {
-  const txt = String(raw || '').trim();
-  const prefix = t('errorPrefix');
-  if (!txt) return `${prefix}${t('statusError')}`;
-  if (txt.startsWith(prefix) || txt.startsWith('Lỗi:') || txt.startsWith('Error:')) return txt;
-  return `${prefix}${txt}`;
-}
-
-function syncDocumentTitle() {
-  const hasError = state.items.some(it => Boolean(it.error) || (it.report && !it.report.passed));
-  document.title = hasError ? `${t('errorPrefix')}${t('pageTitle')}` : t('pageTitle');
-}
-
 function revokeItemUrls(items) {
   for (const it of items) {
     if (it.thumbUrl) URL.revokeObjectURL(it.thumbUrl);
@@ -220,7 +207,7 @@ function clearUndoState(revokeSnapshot = true) {
 
 function applyLanguage() {
   document.documentElement.lang = state.lang;
-  syncDocumentTitle();
+  document.title = t('pageTitle');
   document.querySelectorAll('[data-i18n]').forEach(el => {
     const key = el.dataset.i18n;
     const dict = TRANSLATIONS[state.lang] || TRANSLATIONS.vi;
@@ -247,7 +234,7 @@ function toggleLanguage() {
 document.getElementById('headerLangBtn').addEventListener('click', toggleLanguage);
 document.getElementById('footerLangBtn').addEventListener('click', toggleLanguage);
 
-// Runtime detection (Desktop pywebview / Localhost Python API / Pure Browser)
+// Runtime detection
 async function detectRuntime() {
   const outBar = document.getElementById('localOutputBar');
   const outInput = document.getElementById('outputPath');
@@ -285,7 +272,7 @@ async function detectRuntime() {
           return;
         }
       }
-    } catch { /* static browser mode */ }
+    } catch { /* static browser fallback */ }
   }
 
   state.runtime = 'browser';
@@ -301,7 +288,7 @@ document.querySelectorAll('.faq-q').forEach(btn => {
   });
 });
 
-// Compare Modal (full-res blob URLs live ONLY while open -> zero memory leak)
+// Compare Modal (full-res preview URLs live ONLY while open -> zero memory leak)
 const compareModal = document.getElementById('compareModal');
 function closeCompareModal() {
   compareModal.classList.remove('open');
@@ -414,7 +401,7 @@ function openCompareModal(item) {
           if (spotHint) spotHint.textContent = t('manualSpotDone');
         }
       } catch (err) {
-        if (spotHint) spotHint.textContent = formatErrorLine(err && err.message ? err.message : err);
+        if (spotHint) spotHint.textContent = String(err && err.message ? err.message : err);
       } finally {
         spotBusy = false;
       }
@@ -428,7 +415,7 @@ function openCompareModal(item) {
   stage.addEventListener('pointerup', () => { dragging = false; });
 }
 
-// File & Folder Ingestion (128px thumbnails keep RAM tiny on mobile & desktop)
+// File & Folder Ingestion
 async function collectEntryFiles(entry, prefix = '') {
   if (entry.isFile) {
     return new Promise(resolve => {
@@ -596,10 +583,10 @@ function openFolderPicker() {
   }
 }
 
-// Explicit semantic button triggers only (no clickable <div> acting as button)
-document.getElementById('pickFilesBtn').addEventListener('click', openFilePicker);
-document.getElementById('pickFolderBtn').addEventListener('click', openFolderPicker);
+document.getElementById('pickFilesBtn').addEventListener('click', (e) => { e.stopPropagation(); openFilePicker(); });
+document.getElementById('pickFolderBtn').addEventListener('click', (e) => { e.stopPropagation(); openFolderPicker(); });
 document.getElementById('addMoreBtn').addEventListener('click', openFilePicker);
+document.getElementById('dropzone').addEventListener('click', openFilePicker);
 
 document.getElementById('webFileInput').addEventListener('change', async (e) => {
   const entries = Array.from(e.target.files || []).map(f => ({ file: f, relPath: f.name }));
@@ -615,15 +602,8 @@ document.getElementById('webFolderInput').addEventListener('change', async (e) =
 
 const dropzone = document.getElementById('dropzone');
 let dragDepth = 0;
-document.addEventListener('dragenter', e => {
-  e.preventDefault();
-  dragDepth++;
-  dropzone.classList.add('dragover');
-});
-document.addEventListener('dragover', e => {
-  e.preventDefault();
-  dropzone.classList.add('dragover');
-});
+document.addEventListener('dragenter', e => { e.preventDefault(); dragDepth++; dropzone.classList.add('dragover'); });
+document.addEventListener('dragover', e => { e.preventDefault(); dropzone.classList.add('dragover'); });
 document.addEventListener('dragleave', e => {
   e.preventDefault();
   dragDepth = Math.max(0, dragDepth - 1);
@@ -677,7 +657,7 @@ document.getElementById('openOutBtn').addEventListener('click', async () => {
   }
 });
 
-// Destructive Clear List with 6-second Undo recovery
+// Clear List with 6-second Undo recovery
 document.getElementById('clearBtn').addEventListener('click', () => {
   if (state.running || !state.items.length) return;
   clearUndoState(true);
@@ -789,33 +769,33 @@ function renderMetaDrawerHtml(it) {
   const tableRows = items.map(row => {
     const act = actionMeta(row);
     return `
-    <tr>
-      <td>${esc(row.category)}</td>
-      <td class="meta-mono">${esc(row.key)}</td>
-      <td class="meta-mono">${esc(row.value)}</td>
-      <td class="${act.cls}">${esc(act.label)}</td>
-    </tr>`;
+      <tr>
+        <td>${esc(row.category)}</td>
+        <td class="mono">${esc(row.key)}</td>
+        <td class="mono">${esc(row.value)}</td>
+        <td class="${act.cls}">${esc(act.label)}</td>
+      </tr>`;
   }).join('');
 
   const mobileCards = items.map(row => {
     const act = actionMeta(row);
     return `
-    <div class="meta-card-row">
-      <div class="meta-card-top">
-        <div class="meta-card-left">
-          <span class="meta-cat-tag">${esc(row.category)}</span>
-          <span class="meta-card-key">${esc(row.key)}</span>
+      <div class="meta-card-row">
+        <div class="meta-card-top">
+          <div class="meta-card-left">
+            <span class="meta-cat-tag">${esc(row.category)}</span>
+            <span class="meta-card-key">${esc(row.key)}</span>
+          </div>
+          <span class="${act.cls}">${esc(act.label)}</span>
         </div>
-        <span class="${act.cls}">${esc(act.label)}</span>
-      </div>
-      <div class="meta-card-val">${esc(row.value)}</div>
-    </div>`;
+        <div class="meta-card-val">${esc(row.value)}</div>
+      </div>`;
   }).join('');
 
   return `
     <div class="item-drawer">
-      <div class="meta-table-wrap">
-        <table class="meta-table">
+      <div class="table-scroll">
+        <table>
           <colgroup>
             <col class="col-cat" />
             <col class="col-key" />
@@ -843,33 +823,27 @@ function buildItemCardHtml(it, idx) {
   const name = rep ? rep.filename : (ins ? ins.filename : (it.path.split(/[\\/]/).pop() || 'image'));
   const dims = ins ? `${ins.width}×${ins.height}` : '';
 
-  let tagCls = '';
-  let tagTxt = t('statusPending');
-  let lineTxt = ins ? t('hiddenTagsFound', ins.removable_count) : formatErrorLine(it.error);
-  let lineIsError = Boolean(it.error);
+  let badgeCls = '';
+  let badgeTxt = t('statusPending');
+  let lineTxt = ins ? t('hiddenTagsFound', ins.removable_count) : (it.error || t('statusError'));
 
   if (it.working) {
-    tagCls = 'working';
-    tagTxt = t('statusWorking');
+    badgeTxt = t('statusWorking');
     lineTxt = it.stage ? t('stageLabel', it.stage) : t('btnProcessing');
-    lineIsError = false;
   } else if (it.error) {
-    tagCls = 'error';
-    tagTxt = t('statusError');
-    lineTxt = formatErrorLine(it.error);
-    lineIsError = true;
+    badgeCls = 'fail';
+    badgeTxt = t('statusError');
+    lineTxt = it.error;
   } else if (rep) {
     if (rep.passed) {
-      tagCls = 'done';
-      tagTxt = t('statusDone');
+      badgeCls = 'pass';
+      badgeTxt = t('statusDone');
       const markRemoved = Boolean(rep.corner_mark && rep.corner_mark.removed);
       lineTxt = t('cleanedSummary', rep.metadata_summary.found_removable_count, markRemoved);
-      lineIsError = false;
     } else {
-      tagCls = 'error';
-      tagTxt = t('statusKept');
+      badgeCls = 'fail';
+      badgeTxt = t('statusKept');
       lineTxt = rep.browser_444_hint ? t('kept444Hint') : t('keptSummary');
-      lineIsError = true;
     }
   }
 
@@ -909,8 +883,6 @@ function buildItemCardHtml(it, idx) {
     ? `<button class="text-toggle js-toggle-meta" data-idx="${idx}" type="button" aria-expanded="${it.metaOpen ? 'true' : 'false'}">${esc(it.metaOpen ? t('btnHideDetails') : t('btnViewMeta'))}</button>`
     : '';
 
-  const showFooter = Boolean(primaryActions || metaToggle);
-
   return `
     <div class="${cardClasses.join(' ')}" data-idx="${idx}">
       <div class="item-main">
@@ -918,21 +890,19 @@ function buildItemCardHtml(it, idx) {
           ${thumbInner}
           <span class="thumb-scan-line" aria-hidden="true"></span>
         </div>
-        <div class="item-body">
+        <div class="item-info">
           <div class="item-head-row">
             <span class="item-name" title="${esc(name)}">${esc(name)}</span>
-            ${dims ? `<span class="item-dims">${dims}</span>` : ''}
-            <span class="status-tag ${tagCls}">${esc(tagTxt)}</span>
+            ${dims ? `<span style="font-size:12px;color:var(--ink-muted)">${dims}</span>` : ''}
+            <span class="pill-status ${badgeCls}">${esc(badgeTxt)}</span>
+            ${rep && rep.elapsed_ms ? `<span class="item-time-tag">${(rep.elapsed_ms / 1000).toFixed(1)}s</span>` : ''}
           </div>
-          <div class="item-meta-line${lineIsError ? ' is-error' : ''}">${esc(lineTxt)}</div>
+          <div class="item-meta-line">${esc(lineTxt)}</div>
           ${it.working ? `<div class="item-mini-bar"><div class="item-mini-fill" style="width:${Math.max(4, it.progress || 0)}%"></div></div>` : ''}
         </div>
+        ${primaryActions ? `<div class="item-actions">${primaryActions}</div>` : ''}
       </div>
-      ${showFooter ? `
-        <div class="item-footer-row">
-          <div class="item-actions">${primaryActions}</div>
-          ${metaToggle}
-        </div>` : ''}
+      ${metaToggle ? `<div class="item-sub-actions">${metaToggle}</div>` : ''}
       ${renderMetaDrawerHtml(it)}
     </div>`;
 }
@@ -992,7 +962,6 @@ function bindCardEvents(rootEl) {
     syncToolbarControls();
     replaceCardInPlace(idx);
     it.justFinished = false;
-    syncDocumentTitle();
   }));
 }
 
@@ -1043,7 +1012,6 @@ function syncToolbarControls() {
 
   document.getElementById('addMoreBtn').disabled = state.running;
   document.getElementById('clearBtn').disabled = state.running;
-  // ZIP download appears only when >= 2 images have been processed
   document.getElementById('downloadAllBtn').style.display = (doneCount >= 2 && state.runtime !== 'desktop') ? 'inline-flex' : 'none';
 }
 
@@ -1051,7 +1019,6 @@ function renderWorkspace() {
   const wrap = document.getElementById('workspaceWrap');
   const hasItems = state.items.length > 0;
   wrap.classList.toggle('visible', hasItems);
-  syncDocumentTitle();
   if (!hasItems) return;
 
   syncToolbarControls();
@@ -1059,7 +1026,6 @@ function renderWorkspace() {
   listEl.innerHTML = state.items.map((it, idx) => buildItemCardHtml(it, idx)).join('');
   bindCardEvents(listEl);
 
-  // Clear one-shot finish reveal flag after DOM paint so later toggles don't replay it
   for (const it of state.items) {
     if (it.justFinished) it.justFinished = false;
   }
@@ -1075,7 +1041,7 @@ function setProgress(visible, text = '', pct = 0) {
 
 window.onBatchProgress = function (idx, total, filename, report) {
   const pct = Math.round((idx / Math.max(1, total)) * 100);
-  setProgress(true, t('progressSingle', t('stageLabel', 'encode'), filename || ''), pct);
+  setProgress(true, t('progressLabel', idx, total, filename), pct);
   if (report) {
     const matchIdx = state.items.findIndex(it => it.path === report.input_path);
     if (matchIdx >= 0) {
@@ -1090,7 +1056,6 @@ window.onBatchProgress = function (idx, total, filename, report) {
       syncToolbarControls();
       replaceCardInPlace(matchIdx);
       match.justFinished = false;
-      syncDocumentTitle();
     }
   }
 };
@@ -1173,7 +1138,7 @@ document.getElementById('runBtn').addEventListener('click', async () => {
     return;
   }
 
-  // Browser local multi-core pool with live monotonic stage progress
+  // Browser local multi-core pool with smooth monotonic stage progress
   const todo = [];
   for (let idx = 0; idx < state.items.length; idx++) {
     const it = state.items[idx];
@@ -1251,7 +1216,6 @@ document.getElementById('runBtn').addEventListener('click', async () => {
       replaceCardInPlace(idx);
       it.justFinished = false;
       updateGlobalProgress(it, 'done');
-      syncDocumentTitle();
     }
   };
 
@@ -1260,7 +1224,6 @@ document.getElementById('runBtn').addEventListener('click', async () => {
 
   state.running = false;
   syncToolbarControls();
-  // Brief smooth completion hold at 100% before collapsing progress bar
   setTimeout(() => {
     if (!state.running) setProgress(false);
   }, 420);
