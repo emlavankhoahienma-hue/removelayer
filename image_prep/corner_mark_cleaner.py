@@ -304,15 +304,21 @@ def _clip_grad_xy(gx: np.ndarray, gy: np.ndarray, cap: float = 26.0) -> Tuple[np
 
 def _candidate_layouts(w: int, h: int) -> List[Tuple[int, int, int, str, bool]]:
     """Tier-1 canonical placements across ALL 4 corners and aspect ratios (bottom-right prioritized)."""
+    min_dim = min(w, h)
+    max_dim = max(w, h)
+    pri_1k = w >= 256 and h >= 256
+    pri_2k = max_dim >= 640 and min_dim >= 400
+    pri_4k = max_dim >= 1200 and min_dim >= 720
+    pri_uhd = max_dim >= 2400 and min_dim >= 1400
     br_specs: List[Tuple[int, int, int, str, bool]] = [
-        (48, 96, 96, "2k_48_m96", True),
-        (48, 32, 32, "1k_48_m32", True),
-        (96, 64, 64, "lg_96_m64", True),
-        (96, 192, 192, "4k_96_m192", True),
-        (96, 96, 96, "4k_96_m96", True),
-        (96, 128, 128, "4k_96_m128", True),
-        (192, 128, 128, "uhd_192_m128", True),
-        (192, 384, 384, "uhd_192_m384", True),
+        (48, 96, 96, "2k_48_m96", pri_2k),
+        (48, 32, 32, "1k_48_m32", pri_1k),
+        (96, 64, 64, "lg_96_m64", pri_4k),
+        (96, 192, 192, "4k_96_m192", pri_4k),
+        (96, 96, 96, "4k_96_m96", pri_4k),
+        (96, 128, 128, "4k_96_m128", pri_4k),
+        (192, 128, 128, "uhd_192_m128", pri_uhd),
+        (192, 384, 384, "uhd_192_m384", pri_uhd),
         (128, 96, 96, "xl_128_m96", False),
         (64, 48, 48, "std_64_m48", False),
         (64, 64, 64, "std_64_m64", False),
@@ -403,13 +409,14 @@ def _score_from_precomputed_sobel(
 
     patch = luma_win[oy : oy + pw, ox : ox + pw]
     if float(np.max(patch)) >= 252.5:
-        unclip = c & (patch < 252.0)
+        unclip = c & (patch < 251.5)
         t_u = float(np.sum(tpl.tgx[unclip] ** 2 + tpl.tgy[unclip] ** 2))
-        if t_u >= 0.16 * tpl.t_energy:
+        if t_u >= 0.06 * tpl.t_energy and int(np.count_nonzero(unclip)) >= 14:
             dot_u = float(np.sum(pgx[unclip] * tpl.tgx[unclip] + pgy[unclip] * tpl.tgy[unclip]))
             pe_u = float(np.sum(pgx[unclip] ** 2 + pgy[unclip] ** 2)) + 1e-8
             ncc_u = dot_u / math.sqrt(pe_u * t_u)
-            if ncc_u > ncc and dot_u > 0:
+            min_req = 0.52 if t_u < 0.16 * tpl.t_energy else -1.0
+            if ncc_u > ncc and dot_u > 0 and ncc_u >= min_req:
                 return ncc_u, dot_u / t_u
     return ncc, d_luma
 
@@ -440,13 +447,14 @@ def _score_int_patch(
         delta_luma = max(delta_luma, rdot / tpl.t_energy)
 
     if float(np.max(patch_pad)) >= 252.5:
-        unclip = c & (patch_pad < 252.0)
+        unclip = c & (patch_pad < 251.5)
         t_u = float(np.sum(tpl.tgx[unclip] ** 2 + tpl.tgy[unclip] ** 2))
-        if t_u >= 0.16 * tpl.t_energy:
+        if t_u >= 0.06 * tpl.t_energy and int(np.count_nonzero(unclip)) >= 14:
             dot_u = float(np.sum(pgx[unclip] * tpl.tgx[unclip] + pgy[unclip] * tpl.tgy[unclip]))
             pe_u = float(np.sum(pgx[unclip] ** 2 + pgy[unclip] ** 2)) + 1e-8
             ncc_u = dot_u / math.sqrt(pe_u * t_u)
-            if ncc_u > grad_ncc and dot_u > 0:
+            min_req = 0.52 if t_u < 0.16 * tpl.t_energy else -1.0
+            if ncc_u > grad_ncc and dot_u > 0 and ncc_u >= min_req:
                 grad_ncc = ncc_u
                 delta_luma = dot_u / t_u
 
@@ -686,10 +694,10 @@ def _estimate_wm_rgb_and_invert(
         ch_bg[c] = bg_c
 
         pgx, pgy = _sobel_xy(plane)
-        valid = contour & (plane < 252.5)
+        valid = contour & (plane < 251.5)
         t_en_v = float(np.sum(tgx[valid] ** 2 + tgy[valid] ** 2))
-        if t_en_v < 0.14 * t_total_en:
-            w_raw[c] = min(255.0, max(WM_WHITE, bg_c))
+        if t_en_v < 0.06 * t_total_en or int(np.count_nonzero(valid)) < 12:
+            w_raw[c] = WM_WHITE
             ch_ncc[c] = 0.0
             ch_unclipped[c] = False
             continue
@@ -700,17 +708,18 @@ def _estimate_wm_rgb_and_invert(
         ch_ncc[c] = ncc_c
         ch_unclipped[c] = True
 
+        bg_valid = float(np.median(surr_c[valid])) if np.any(valid) else bg_c
         delta_c = dot_c / t_en_v
-        w_grad = bg_c + delta_c
+        w_grad = bg_valid + delta_c
         rec0 = (plane - a_eff * w_grad) * inv_1ma
         rgx, rgy = _sobel_xy(rec0)
-        b_valid = b_mask & (plane < 252.5)
+        b_valid = b_mask & (plane < 251.5)
         b_en = float(np.sum(b_mag2[b_valid]))
         if b_en > 1e-6:
             dw = float(np.sum(rgx[b_valid] * bgx[b_valid] + rgy[b_valid] * bgy[b_valid])) / b_en
             w_grad = w_grad + dw
 
-        core_v = core_mask & (plane < 252.5)
+        core_v = core_mask & (plane < 251.5)
         if np.count_nonzero(core_v) >= 16:
             w_core_samples = surr_c[core_v] + (plane[core_v] - surr_c[core_v]) / np.maximum(a_eff[core_v], 0.05)
             w_plat = float(np.median(w_core_samples))
@@ -723,7 +732,7 @@ def _estimate_wm_rgb_and_invert(
         else:
             w_est = w_grad
 
-        w_raw[c] = float(np.clip(w_est, bg_c + 1.0, 390.0))
+        w_raw[c] = float(np.clip(w_est, max(110.0, bg_valid + 1.0), 390.0))
 
     active_idx = np.flatnonzero(ch_unclipped & (ch_ncc > 0.22))
     w_final = w_raw.copy()
@@ -752,16 +761,16 @@ def _estimate_wm_rgb_and_invert(
     def _invert_with_guard(a_map: np.ndarray, w_vec: np.ndarray) -> np.ndarray:
         inv_m = 1.0 / np.maximum(1.0 - a_map, 1.0 - MAX_ALPHA_CLAMP)
         r_out = (rgb_patch - a_map[..., None] * w_vec.reshape(1, 1, 3)) * inv_m[..., None]
-        if np.any((rgb_patch >= 246.0) & (a_map[..., None] > 0.005)):
+        if np.any((rgb_patch >= 252.5) & (a_map[..., None] > 0.005)):
             for ci in range(3):
                 p_c = rgb_patch[..., ci]
                 r_c = r_out[..., ci]
                 s_c = surround_rgb[..., ci]
-                near_sat = (p_c >= 246.0) & (a_map > 0.005)
+                near_sat = (p_c >= 252.5) & (a_map > 0.005)
                 if not np.any(near_sat):
                     continue
-                sat_w = np.clip((p_c - 246.0) / 8.5, 0.0, 1.0)
-                surr_sat = np.clip((s_c - 242.0) / 12.0, 0.0, 1.0)
+                sat_w = np.clip((p_c - 252.5) / 2.5, 0.0, 1.0)
+                surr_sat = np.clip((s_c - 249.0) / 6.0, 0.0, 1.0)
                 guard_floor = np.minimum(p_c, s_c) - 1.0
                 r_c = r_c * (1.0 - sat_w * surr_sat) + np.maximum(r_c, guard_floor) * (sat_w * surr_sat)
                 hard_clip = (p_c >= 253.5) & (a_map > 0.04) & (s_c < 252.0)
@@ -1026,8 +1035,10 @@ def _refine_continuous_params(
         return best_x, best_y, best_sz, cur_dx, cur_dy, cur_sz, cur_sig, best_rec, best_wm, float(np.max(best_a))
 
     native_e = best_e
+    max_sig = min(1.15, max(0.55, 0.034 * best_sz))
+    sig_cands = tuple(s for s in (0.0, 0.35, 0.70, 1.05) if s <= max_sig + 1e-3)
     for step_xy, step_sz, sig_grid in (
-        (0.35, 0.60, (0.0, 0.35, 0.70, 1.10, 1.50)),
+        (0.35, 0.60, sig_cands),
         (0.15, 0.25, None),
     ):
         for cand_dx in (cur_dx - step_xy, cur_dx + step_xy):
@@ -1068,7 +1079,7 @@ def _refine_continuous_params(
                     best_e, best_rec, best_wm, best_a, cur_sig = e, rec, wm, a_e, csig
         else:
             for dsig in (-0.20, 0.20):
-                csig = max(0.0, min(2.2, cur_sig + dsig))
+                csig = max(0.0, min(max_sig, cur_sig + dsig))
                 if abs(csig - cur_sig) < 1e-3:
                     continue
                 e, rec, wm, a_e = eval_objective(cur_dx, cur_dy, cur_sz, csig)
@@ -1091,7 +1102,7 @@ def _apply_contour_ringing_dampener(
     peak_alpha: float = ALPHA_PEAK,
 ) -> np.ndarray:
     high_op = peak_alpha > ALPHA_PEAK * 1.18
-    if (not high_op) and blur_sigma < 0.15 and edge_ratio < 0.16:
+    if (not high_op) and blur_sigma < 0.15 and edge_ratio < 0.04:
         return rec_patch
 
     h, w = alpha.shape
@@ -1127,6 +1138,8 @@ def _apply_contour_ringing_dampener(
     band_grad = float(np.median(gmag[contour_band]))
     excess = band_grad / bg_grad
 
+    if (not high_op) and blur_sigma < 0.15 and edge_ratio < 0.16 and excess < 1.38:
+        return rec_patch
     if (not high_op) and excess < 1.15 and blur_sigma < 0.25 and edge_ratio < 0.22:
         return rec_patch
 
@@ -1221,12 +1234,36 @@ def _verify_and_extract_removal(
         + 0.7152 * rgb_before_pad[..., 1]
         + 0.0722 * rgb_before_pad[..., 2]
     ).astype(np.float32)
-    pgx, pgy = _sobel_xy(luma_before_pad)
+
+    # On bright chromatic backgrounds (pastel yellow/cream/cyan/pink where Y ~ 230..252),
+    # min(R,G,B) obeys the exact same linear alpha-blend law with far stronger contrast.
+    use_min_rgb = False
+    probe_before_pad = luma_before_pad
+    bg_probe_luma = float(np.median(luma_before_pad[alpha_ref < 0.005])) if np.any(alpha_ref < 0.005) else 128.0
+    if bg_probe_luma >= 224.0:
+        min_rgb_pad = np.min(rgb_before_pad, axis=-1).astype(np.float32)
+        bg_min_rgb = float(np.median(min_rgb_pad[alpha_ref < 0.005])) if np.any(alpha_ref < 0.005) else bg_probe_luma
+        if bg_probe_luma - bg_min_rgb >= 8.0:
+            mgx, mgy = _sobel_xy(min_rgb_pad)
+            lgx, lgy = _sobel_xy(luma_before_pad)
+            mdot = float(np.sum(mgx[contour] * tgx[contour] + mgy[contour] * tgy[contour]))
+            mpe = float(np.sum(mgx[contour] ** 2 + mgy[contour] ** 2)) + 1e-8
+            ldot = float(np.sum(lgx[contour] * tgx[contour] + lgy[contour] * tgy[contour]))
+            lpe = float(np.sum(lgx[contour] ** 2 + lgy[contour] ** 2)) + 1e-8
+            mncc = mdot / math.sqrt(mpe * t_energy)
+            lncc = ldot / math.sqrt(lpe * t_energy)
+            if mncc > lncc + 0.06 and (mdot / t_energy) > (ldot / t_energy) + 2.5:
+                use_min_rgb = True
+                probe_before_pad = min_rgb_pad
+
+    pgx, pgy = _sobel_xy(probe_before_pad)
 
     eval_c = contour
-    if float(np.max(luma_before_pad)) >= 252.5:
-        unclip_c = contour & (luma_before_pad < 252.0)
-        if float(np.sum(t_mag2[unclip_c])) >= 0.16 * t_energy:
+    if float(np.max(probe_before_pad)) >= 252.5:
+        unclip_c = contour & (probe_before_pad < 251.5)
+        t_u = float(np.sum(t_mag2[unclip_c]))
+        min_unclip_frac = 0.06 if is_canon else 0.28
+        if t_u >= min_unclip_frac * t_energy and int(np.count_nonzero(unclip_c)) >= 14:
             eval_c = unclip_c
     t_en_eval = float(np.sum(t_mag2[eval_c])) + 1e-8
 
@@ -1269,7 +1306,7 @@ def _verify_and_extract_removal(
         rqd = float(np.sum(rpgx[qm] * tgx[qm] + rpgy[qm] * tgy[qm]))
         rqpe = float(np.sum(rpgx[qm] ** 2 + rpgy[qm] ** 2)) + 1e-8
         q_rnccs_l.append(rqd / math.sqrt(rqpe * qe))
-        q_bgs_l.append(float(np.median(luma_before_pad[qm])))
+        q_bgs_l.append(float(np.median(probe_before_pad[qm])))
         q_deltas_l.append(qd / qe)
 
     h_img, w_img = rgb_arr.shape[:2]
@@ -1282,11 +1319,28 @@ def _verify_and_extract_removal(
     eff_dluma = rob_delta_luma if use_robust else delta_luma
 
     # Gate 1: Contour correlation & 4-quadrant concave symmetry
-    min_ncc = 0.34 if is_canon else 0.50
+    min_ncc = 0.34 if is_canon else 0.58
     if eff_dluma < 8.0:
-        min_ncc = max(min_ncc, 0.56)
+        min_ncc = max(min_ncc, 0.56 if is_canon else 0.64)
     if eff_ncc_b < min_ncc or eff_dluma < 1.8:
         return None, eff_ncc_b
+
+    # Non-canonical sharp-template check: blocks round blurry bokeh/highlights that only match heavily blurred stars!
+    if not is_canon and sig_f >= 0.35:
+        a_sharp = render_alpha_sdf(out_sz, sz_f, dx_f, dy_f, 0.0, pad=pad)
+        stx, sty = _sobel_xy(a_sharp)
+        stm2 = stx * stx + sty * sty
+        sc_m = stm2 > 1e-5
+        if float(np.max(probe_before_pad)) >= 252.5:
+            sc_u = sc_m & (probe_before_pad < 251.5)
+            if float(np.sum(stm2[sc_u])) >= 0.28 * (float(np.sum(stm2[sc_m])) + 1e-8):
+                sc_m = sc_u
+        ste = float(np.sum(stm2[sc_m])) + 1e-8
+        spe = float(np.sum(pgx[sc_m] ** 2 + pgy[sc_m] ** 2)) + 1e-8
+        s_ncc = float(np.sum(pgx[sc_m] * stx[sc_m] + pgy[sc_m] * sty[sc_m])) / math.sqrt(spe * ste)
+        if s_ncc < 0.48:
+            return None, eff_ncc_b
+
     q_use = tuple(q_rnccs_l) if use_robust else tuple(q_nccs_l)
     if not _quad_symmetry_ok(q_use, tuple(q_bgs_l), strict=(not is_canon)):  # type: ignore[arg-type]
         return None, eff_ncc_b
@@ -1316,17 +1370,19 @@ def _verify_and_extract_removal(
         + 0.7152 * rec_pad[..., 1]
         + 0.0722 * rec_pad[..., 2]
     ).astype(np.float32)
+    rec_probe_pad = np.min(rec_pad, axis=-1).astype(np.float32) if use_min_rgb else rec_luma_pad
 
     if not is_canon and np.any(core_mask) and np.any(bg_mask):
-        step_before = float(np.median(luma_before_pad[core_mask])) - bg_luma
-        step_after = float(np.median(rec_luma_pad[core_mask])) - float(np.median(rec_luma_pad[bg_mask]))
+        bg_p = float(np.median(probe_before_pad[bg_mask]))
+        step_before = float(np.median(probe_before_pad[core_mask])) - bg_p
+        step_after = float(np.median(rec_probe_pad[core_mask])) - float(np.median(rec_probe_pad[bg_mask]))
         if step_before >= 8.0 and abs(step_after) > 0.42 * step_before + 4.0:
             return None, eff_ncc_b
         if step_before < 1.5:
             return None, eff_ncc_b
 
     # Gate 3: Physical contour cancellation proof AFTER reverse alpha (Pythagorean busy-texture aware!)
-    rgx, rgy = _sobel_xy(rec_luma_pad)
+    rgx, rgy = _sobel_xy(rec_probe_pad)
     dot_after = float(np.sum(rgx[eval_c] * tgx[eval_c] + rgy[eval_c] * tgy[eval_c]))
     p_energy_after = float(np.sum(rgx[eval_c] ** 2 + rgy[eval_c] ** 2)) + 1e-8
     eff_energy_after = max(p_energy_after, 0.10 * p_energy_before)
@@ -1339,6 +1395,26 @@ def _verify_and_extract_removal(
     rob_ncc_after = rdot_after / math.sqrt(max(rpe_after, 0.10 * rpe_before) * t_en_eval)
     rob_er = rpe_after / rpe_before
 
+    # Double-sided partial-white proof: when a canonical mark straddles dark background + pure-white 255 highlight,
+    # the 255 side has an inverted 254-on-255 contour (ncc <= -0.50 -> ~0) while the dark edge carries the sun gradient.
+    partial_white_verified = False
+    if is_canon and eval_c is not contour:
+        sat_c = contour & (luma_before_pad >= 253.0)
+        t_sat = float(np.sum(t_mag2[sat_c]))
+        if t_sat >= 0.30 * t_energy:
+            pe_sb = float(np.sum(pgx[sat_c] ** 2 + pgy[sat_c] ** 2)) + 1e-8
+            ncc_sb = float(np.sum(pgx[sat_c] * tgx[sat_c] + pgy[sat_c] * tgy[sat_c])) / math.sqrt(pe_sb * t_sat)
+            rec_u8_y = (
+                0.2126 * np.clip(np.rint(rec_pad[..., 0]), 0.0, 255.0)
+                + 0.7152 * np.clip(np.rint(rec_pad[..., 1]), 0.0, 255.0)
+                + 0.0722 * np.clip(np.rint(rec_pad[..., 2]), 0.0, 255.0)
+            ).astype(np.float32)
+            sgx, sgy = _sobel_xy(rec_u8_y)
+            pe_sa = float(np.sum(sgx[sat_c] ** 2 + sgy[sat_c] ** 2)) + 1e-8
+            ncc_sa = float(np.sum(sgx[sat_c] * tgx[sat_c] + sgy[sat_c] * tgy[sat_c])) / math.sqrt(max(pe_sa, 0.10 * pe_sb) * t_sat)
+            if ncc_sb <= -0.48 and abs(ncc_sa) <= 0.25 and (ncc_sa - ncc_sb) >= 0.45 and (pe_sa / pe_sb) <= 0.96:
+                partial_white_verified = True
+
     if use_robust:
         if not ((rob_ncc_before - rob_ncc_after) >= 0.32 and abs(rob_ncc_after) <= 0.25 and rob_er <= 0.85):
             return None, eff_ncc_b
@@ -1349,10 +1425,10 @@ def _verify_and_extract_removal(
         if is_canon:
             max_er = min(0.99, max(0.85, 1.12 - 0.55 * grad_ncc_before * grad_ncc_before))
         else:
-            max_er = 0.65
-            if (grad_ncc_before - grad_ncc_after) >= 0.45 and abs(grad_ncc_after) <= 0.16:
-                max_er = min(0.86, max(0.65, 1.02 - 0.42 * grad_ncc_before * grad_ncc_before))
-        max_after_ncc = 0.30 if is_canon else 0.22
+            max_er = 0.46
+            if (grad_ncc_before - grad_ncc_after) >= 0.50 and abs(grad_ncc_after) <= 0.14 and grad_ncc_before >= 0.70:
+                max_er = min(0.68, max(0.46, 0.96 - 0.45 * grad_ncc_before * grad_ncc_before))
+        max_after_ncc = (0.52 if partial_white_verified else 0.30) if is_canon else 0.20
         er_ok = (edge_ratio <= max_er) or (is_canon and rob_er <= 0.88)
         if not (
             (grad_ncc_before - grad_ncc_after) >= min_drop
@@ -1361,8 +1437,11 @@ def _verify_and_extract_removal(
         ):
             return None, grad_ncc_before
 
-    # Full-image RGB contour energy guard (blocks colorful graphic icons / tinted anime sparkles!)
+    # Full-image RGB contour energy & neutrality guard (blocks colorful graphic icons / bokeh highlights!)
     if not is_canon:
+        w_spread = max(wm_rgb) - min(wm_rgb)
+        if w_spread > 48.0 and edge_ratio > 0.22:
+            return None, grad_ncc_before
         rgb_e_b = 1e-8
         rgb_e_a = 1e-8
         for c_i in range(3):
@@ -1370,7 +1449,7 @@ def _verify_and_extract_removal(
             a_gx, a_gy = _sobel_xy(rec_pad[..., c_i])
             rgb_e_b += float(np.sum(b_gx[eval_c] ** 2 + b_gy[eval_c] ** 2))
             rgb_e_a += float(np.sum(a_gx[eval_c] ** 2 + a_gy[eval_c] ** 2))
-        if (rgb_e_a / rgb_e_b) > 0.72:
+        if (rgb_e_a / rgb_e_b) > 0.54:
             return None, grad_ncc_before
 
     rec_final_pad = _apply_contour_ringing_dampener(rec_pad, alpha_ref, sig_f, edge_ratio, peak_alpha=peak_alpha)
@@ -1422,7 +1501,7 @@ def _detect_highkey_ink_mark(
     rgb_arr: np.ndarray,
     candidates: List[Tuple[int, int, int, str, bool]],
 ) -> Optional[dict]:
-    """Detect a white Gemini star stamped over dark text/ink on pure-white paper (where 85%+ of contour is white-on-white)."""
+    """Detect a white Gemini star stamped over dark/colored ink on pure-white paper."""
     h_img, w_img = rgb_arr.shape[:2]
     pad = 6
     for sz, bx, by, tag, is_pri in candidates:
@@ -1431,43 +1510,168 @@ def _detect_highkey_ink_mark(
         out_sz = sz + 2 * pad
         patch = _extract_padded_patch(rgb_arr, bx - pad, by - pad, out_sz, out_sz)
         alpha_ref = render_alpha_sdf(out_sz, float(sz), 0.0, 0.0, 0.0, pad=pad)
-        y_b = (0.2126 * patch[..., 0] + 0.7152 * patch[..., 1] + 0.0722 * patch[..., 2]).astype(np.float32)
-        if float(np.median(y_b)) < 238.0:
+        min_b = np.min(patch, axis=-1).astype(np.float32)
+        if float(np.median(min_b)) < 242.0:
             continue
+        y_b = (0.2126 * patch[..., 0] + 0.7152 * patch[..., 1] + 0.0722 * patch[..., 2]).astype(np.float32)
         core = alpha_ref >= 0.72 * ALPHA_PEAK
         out = alpha_ref < 0.005
-        ink_core = core & (y_b < 190.0)
-        ink_out = out & (y_b < 190.0)
-        if int(np.count_nonzero(ink_core)) < 20 or int(np.count_nonzero(ink_out)) < 20:
+
+        for probe_b, is_min in ((y_b, False), (min_b, True)):
+            ink_core = core & (probe_b < 190.0)
+            ink_out = out & (probe_b < 190.0)
+            if int(np.count_nonzero(ink_core)) < 20 or int(np.count_nonzero(ink_out)) < 20:
+                continue
+            c_min = float(np.min(probe_b[core]))
+            if c_min < 54.0:
+                continue
+            c_p15 = float(np.percentile(probe_b[ink_core], 15.0))
+            o_p15 = float(np.percentile(probe_b[ink_out], 15.0))
+            if o_p15 > 80.0:
+                continue
+            expected_lift = ALPHA_PEAK * (WM_WHITE - o_p15)
+            if abs((c_p15 - o_p15) - expected_lift) > 20.0:
+                continue
+
+            rec = np.clip((patch - alpha_ref[..., None] * WM_WHITE) / np.maximum(1.0 - alpha_ref[..., None], 0.08), 0.0, 255.0)
+            y_a = (0.2126 * rec[..., 0] + 0.7152 * rec[..., 1] + 0.0722 * rec[..., 2]).astype(np.float32)
+            probe_a = np.min(rec, axis=-1).astype(np.float32) if is_min else y_a
+            ink_all = (probe_a < 95.0) & (probe_b < 210.0)
+            if int(np.count_nonzero(ink_all)) < 35:
+                continue
+            a_sub = alpha_ref[ink_all]
+            if float(np.std(a_sub)) < 0.05:
+                continue
+            cb = float(np.corrcoef(probe_b[ink_all], a_sub)[0, 1])
+            ca = float(np.corrcoef(probe_a[ink_all], a_sub)[0, 1])
+            c_p15_after = float(np.percentile(probe_a[ink_core], 15.0))
+            o_p15_after = float(np.percentile(probe_a[ink_out], 15.0))
+            if cb >= 0.74 and abs(ca) <= 0.32 and abs(c_p15_after - o_p15_after) <= 16.0:
+                write_mask = (alpha_ref / max(ALPHA_PEAK, 1e-5)) > 0.008
+                return {
+                    "bx": bx,
+                    "by": by,
+                    "pad": pad,
+                    "out_sz": out_sz,
+                    "dx_f": 0.0,
+                    "dy_f": 0.0,
+                    "sz_f": float(sz),
+                    "sig_f": 0.0,
+                    "wm_rgb": (WM_WHITE, WM_WHITE, WM_WHITE),
+                    "w_luma": WM_WHITE,
+                    "grad_ncc_before": cb,
+                    "grad_ncc_after": ca,
+                    "edge_ratio": 0.15,
+                    "layout_tag": f"{tag}_ink",
+                    "rec_final_pad": rec.astype(np.float32),
+                    "rec_luma_final": y_a,
+                    "alpha_ref": alpha_ref,
+                    "write_mask": write_mask,
+                }
+    return None
+
+
+def _detect_pure_white_inverted_mark(
+    rgb_arr: np.ndarray,
+    luma: np.ndarray,
+    candidates: List[Tuple[int, int, int, str, bool]],
+) -> Optional[dict]:
+    """Detect WM_WHITE=252.2 star stamped onto pure-white 255 background (inverted -0.86..1.0 gray-level star)."""
+    h_img, w_img = rgb_arr.shape[:2]
+    pad = 6
+    for sz, bx, by, tag, is_pri in candidates:
+        if bx < 0 or by < 0 or bx + sz > w_img or by + sz > h_img:
             continue
-        c_min = float(np.min(y_b[core]))
-        if c_min < 54.0:
+        tpl = _get_int_template(sz)
+        pw = sz + 4
+        patch_pad = _extract_padded_patch(luma, bx - 2, by - 2, pw, pw)
+        if float(np.median(patch_pad)) < 253.5:
             continue
-        c_p15 = float(np.percentile(y_b[ink_core], 15.0))
-        o_p15 = float(np.percentile(y_b[ink_out], 15.0))
-        if o_p15 > 70.0:
-            continue
-        expected_lift = ALPHA_PEAK * (WM_WHITE - o_p15)
-        if abs((c_p15 - o_p15) - expected_lift) > 22.0:
+        pgx, pgy = _sobel_xy(patch_pad)
+        c = tpl.contour
+        dot = float(np.sum(pgx[c] * tpl.tgx[c] + pgy[c] * tpl.tgy[c]))
+        pe = float(np.sum(pgx[c] ** 2 + pgy[c] ** 2)) + 1e-8
+        ncc = dot / math.sqrt(pe * tpl.t_energy)
+        if ncc > -0.58:
             continue
 
-        rec = np.clip((patch - alpha_ref[..., None] * WM_WHITE) / np.maximum(1.0 - alpha_ref[..., None], 0.08), 0.0, 255.0)
-        y_a = (0.2126 * rec[..., 0] + 0.7152 * rec[..., 1] + 0.0722 * rec[..., 2]).astype(np.float32)
-        ink_all = (y_a < 95.0) & (y_b < 210.0)
-        if int(np.count_nonzero(ink_all)) < 35:
+        # Local +-2px jitter refinement for slightly shifted white-bg screenshots/crops
+        best_x, best_y, best_ncc = bx, by, ncc
+        for dy in (-2, -1, 0, 1, 2):
+            for dx in (-2, -1, 0, 1, 2):
+                if dx == 0 and dy == 0:
+                    continue
+                nx, ny = bx + dx, by + dy
+                if nx < 0 or ny < 0 or nx + sz > w_img or ny + sz > h_img:
+                    continue
+                pp2 = _extract_padded_patch(luma, nx - 2, ny - 2, pw, pw)
+                gx2, gy2 = _sobel_xy(pp2)
+                d2 = float(np.sum(gx2[c] * tpl.tgx[c] + gy2[c] * tpl.tgy[c]))
+                pe2 = float(np.sum(gx2[c] ** 2 + gy2[c] ** 2)) + 1e-8
+                n2 = d2 / math.sqrt(pe2 * tpl.t_energy)
+                if n2 < best_ncc - 0.02:
+                    best_ncc, best_x, best_y = n2, nx, ny
+
+        # Verify all 4 quadrants have negative inverted polarity & exact ~-0.86..-1.5 step on 255 background
+        out_sz = sz + 2 * pad
+        rgb_patch = _extract_padded_patch(rgb_arr, best_x - pad, best_y - pad, out_sz, out_sz)
+        alpha_ref = render_alpha_sdf(out_sz, float(sz), 0.0, 0.0, 0.0, pad=pad)
+        y_b = (0.2126 * rgb_patch[..., 0] + 0.7152 * rgb_patch[..., 1] + 0.0722 * rgb_patch[..., 2]).astype(np.float32)
+        bg_mask = alpha_ref < 0.005
+        core_mask = alpha_ref >= 0.72 * ALPHA_PEAK
+        if not np.any(bg_mask) or not np.any(core_mask):
             continue
-        a_sub = alpha_ref[ink_all]
-        if float(np.std(a_sub)) < 0.05:
+        bg_mean = float(np.mean(y_b[bg_mask]))
+        core_mean = float(np.mean(y_b[core_mask]))
+        diff = core_mean - bg_mean
+        if bg_mean < 253.6 or not (-2.6 <= diff <= -0.35):
             continue
-        cb = float(np.corrcoef(y_b[ink_all], a_sub)[0, 1])
-        ca = float(np.corrcoef(y_a[ink_all], a_sub)[0, 1])
-        c_p15_after = float(np.percentile(y_a[ink_core], 15.0))
-        o_p15_after = float(np.percentile(y_a[ink_out], 15.0))
-        if cb >= 0.72 and abs(ca) <= 0.35 and abs(c_p15_after - o_p15_after) <= 18.0:
+
+        tgx, tgy = _sobel_xy(alpha_ref)
+        t_mag2 = tgx * tgx + tgy * tgy
+        cont = t_mag2 > 1e-5
+        t_en = float(np.sum(t_mag2[cont])) + 1e-8
+        bgx, bgy = _sobel_xy(y_b)
+        pe_b = float(np.sum(bgx[cont] ** 2 + bgy[cont] ** 2)) + 1e-8
+        ncc_b = float(np.sum(bgx[cont] * tgx[cont] + bgy[cont] * tgy[cont])) / math.sqrt(pe_b * t_en)
+        min_inv = -0.60 if is_pri else -0.68
+        if ncc_b > min_inv:
+            continue
+
+        mid = out_sz * 0.5
+        yy, xx = np.mgrid[0:out_sz, 0:out_sz]
+        q_ok = True
+        for qm in (
+            cont & (yy < mid) & (xx < mid),
+            cont & (yy < mid) & (xx >= mid),
+            cont & (yy >= mid) & (xx < mid),
+            cont & (yy >= mid) & (xx >= mid),
+        ):
+            if not np.any(qm):
+                q_ok = False
+                break
+            qe = float(np.sum(t_mag2[qm])) + 1e-8
+            qd = float(np.sum(bgx[qm] * tgx[qm] + bgy[qm] * tgy[qm]))
+            qpe = float(np.sum(bgx[qm] ** 2 + bgy[qm] ** 2)) + 1e-8
+            if qd / math.sqrt(qpe * qe) > -0.35:
+                q_ok = False
+                break
+        if not q_ok:
+            continue
+
+        inv_1ma = 1.0 / np.maximum(1.0 - alpha_ref, 1.0 - MAX_ALPHA_CLAMP)
+        rec = np.clip((rgb_patch - alpha_ref[..., None] * WM_WHITE) * inv_1ma[..., None], 0.0, 255.0).astype(np.float32)
+        rec_u8 = np.clip(np.rint(rec), 0.0, 255.0).astype(np.float32)
+        y_a = (0.2126 * rec_u8[..., 0] + 0.7152 * rec_u8[..., 1] + 0.0722 * rec_u8[..., 2]).astype(np.float32)
+        agx, agy = _sobel_xy(y_a)
+        pe_a = float(np.sum(agx[cont] ** 2 + agy[cont] ** 2)) + 1e-8
+        ncc_a = float(np.sum(agx[cont] * tgx[cont] + agy[cont] * tgy[cont])) / math.sqrt(max(pe_a, 0.10 * pe_b) * t_en)
+        er = pe_a / pe_b
+        if abs(ncc_a) <= 0.25 and er <= 0.42:
             write_mask = (alpha_ref / max(ALPHA_PEAK, 1e-5)) > 0.008
             return {
-                "bx": bx,
-                "by": by,
+                "bx": best_x,
+                "by": best_y,
                 "pad": pad,
                 "out_sz": out_sz,
                 "dx_f": 0.0,
@@ -1476,11 +1680,11 @@ def _detect_highkey_ink_mark(
                 "sig_f": 0.0,
                 "wm_rgb": (WM_WHITE, WM_WHITE, WM_WHITE),
                 "w_luma": WM_WHITE,
-                "grad_ncc_before": cb,
-                "grad_ncc_after": ca,
-                "edge_ratio": 0.15,
-                "layout_tag": f"{tag}_ink",
-                "rec_final_pad": rec.astype(np.float32),
+                "grad_ncc_before": abs(ncc_b),
+                "grad_ncc_after": ncc_a,
+                "edge_ratio": er,
+                "layout_tag": f"{tag}_white254",
+                "rec_final_pad": rec,
                 "rec_luma_final": y_a,
                 "alpha_ref": alpha_ref,
                 "write_mask": write_mask,
@@ -1528,6 +1732,7 @@ def detect_and_remove_corner_mark(image: Image.Image) -> Tuple[Image.Image, Corn
         rgb_arr = np.asarray(image.convert("RGB"), dtype=np.float32).copy()
 
     luma = (0.2126 * rgb_arr[..., 0] + 0.7152 * rgb_arr[..., 1] + 0.0722 * rgb_arr[..., 2]).astype(np.float32)
+    min_rgb_full: Optional[np.ndarray] = None
 
     # ── Tier 1: Fast 4-corner & multi-ratio canonical placement check (evaluate TOP 4 distinct hits!) ──
     candidates = _candidate_layouts(w, h)
@@ -1535,7 +1740,14 @@ def detect_and_remove_corner_mark(image: Image.Image) -> Tuple[Image.Image, Corn
     best_rejected_ncc = 0.0
 
     for sz, x, y, tag, is_pri in candidates:
-        ncc, d_luma, _, _, _, _ = _score_int_patch(luma, x, y, sz)
+        ncc, d_luma, bg_m, _, _, _ = _score_int_patch(luma, x, y, sz)
+        # Bright chromatic pastel fallback (cream/yellow/peach/cyan where Y ~ 235..252 but min(R,G,B) has crisp contrast)
+        if bg_m >= 224.0 and ncc < 0.55 and not has_transparency:
+            if min_rgb_full is None:
+                min_rgb_full = np.min(rgb_arr, axis=-1).astype(np.float32)
+            n_m, dl_m, _, _, _, _ = _score_int_patch(min_rgb_full, x, y, sz)
+            if n_m > ncc + 0.06 and dl_m > d_luma + 2.0:
+                ncc, d_luma = n_m, dl_m
         if ncc > best_rejected_ncc:
             best_rejected_ncc = ncc
         if ncc >= 0.22 and d_luma > 1.0:
@@ -1575,37 +1787,56 @@ def detect_and_remove_corner_mark(image: Image.Image) -> Tuple[Image.Image, Corn
                 removed_payloads.append(payload)
                 break
 
-    # ── Tier 1b: Fast high-key white-paper ink-floor check (<1ms, catches stars stamped over dark text on white!) ──
+    # ── Tier 1b: Fast high-key white-paper ink-floor check (<1ms, catches stars stamped over dark/colored ink on white!) ──
     if not removed_payloads and not has_transparency:
         ink_pl = _detect_highkey_ink_mark(rgb_arr, candidates)
         if ink_pl is not None:
             removed_payloads.append(ink_pl)
 
+    # ── Tier 1c: Pure-white 254-on-255 inverted-polarity detector (WM_WHITE=252.2 on pure 255 canvas) ──
+    if not removed_payloads and not has_transparency:
+        w254_pl = _detect_pure_white_inverted_mark(rgb_arr, luma, candidates)
+        if w254_pl is not None:
+            removed_payloads.append(w254_pl)
+
     # ── Tier 2: 100% FULL-IMAGE multi-scale pyramid scan (if Tier 1 didn't remove a canonical mark) ──
     if not removed_payloads:
-        full_peaks = _scan_full_image_multiscale(luma, max_peaks=8)
-        for rx, ry, rsz, _, rtag in full_peaks:
-            if len(removed_payloads) >= 3:
-                break
-            if removed_payloads:
-                p_sz = float(removed_payloads[0]["sz_f"])
-                if rsz < p_sz * 0.45 or rsz > p_sz * 2.2:
-                    continue
-            rcx, rcy = rx + rsz * 0.5, ry + rsz * 0.5
-            overlap = False
-            for rp in removed_payloads:
-                pcx = rp["bx"] + rp["dx_f"] + rp["sz_f"] * 0.5
-                pcy = rp["by"] + rp["dy_f"] + rp["sz_f"] * 0.5
-                if math.hypot(rcx - pcx, rcy - pcy) < max(rsz, rp["sz_f"]) * 0.65:
-                    overlap = True
-                    break
-            if overlap:
-                continue
+        scan_planes = [luma]
+        if not has_transparency:
+            # On bright chromatic images (cream/yellow/cyan skies) where luma saturates near 245..252, also scan min(R,G,B)
+            luma_sub = luma[::4, ::4]
+            if float(np.percentile(luma_sub, 85.0)) >= 224.0:
+                if min_rgb_full is None:
+                    min_rgb_full = np.min(rgb_arr, axis=-1).astype(np.float32)
+                if float(np.percentile(luma_sub - min_rgb_full[::4, ::4], 90.0)) >= 12.0:
+                    scan_planes.append(min_rgb_full)
 
-            payload, score_b = _verify_and_extract_removal(rgb_arr, luma, rx, ry, rsz, rtag, False)
-            best_rejected_ncc = max(best_rejected_ncc, score_b)
-            if payload is not None:
-                removed_payloads.append(payload)
+        for scan_plane in scan_planes:
+            if removed_payloads:
+                break
+            full_peaks = _scan_full_image_multiscale(scan_plane, max_peaks=8)
+            for rx, ry, rsz, _, rtag in full_peaks:
+                if len(removed_payloads) >= 3:
+                    break
+                if removed_payloads:
+                    p_sz = float(removed_payloads[0]["sz_f"])
+                    if rsz < p_sz * 0.45 or rsz > p_sz * 2.2:
+                        continue
+                rcx, rcy = rx + rsz * 0.5, ry + rsz * 0.5
+                overlap = False
+                for rp in removed_payloads:
+                    pcx = rp["bx"] + rp["dx_f"] + rp["sz_f"] * 0.5
+                    pcy = rp["by"] + rp["dy_f"] + rp["sz_f"] * 0.5
+                    if math.hypot(rcx - pcx, rcy - pcy) < max(rsz, rp["sz_f"]) * 0.65:
+                        overlap = True
+                        break
+                if overlap:
+                    continue
+
+                payload, score_b = _verify_and_extract_removal(rgb_arr, scan_plane, rx, ry, rsz, rtag, False)
+                best_rejected_ncc = max(best_rejected_ncc, score_b)
+                if payload is not None:
+                    removed_payloads.append(payload)
 
     if not removed_payloads:
         return image, CornerMarkResult(detected=False, removed=False, grad_ncc_before=best_rejected_ncc)

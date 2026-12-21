@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>RemoveLayer — Làm sạch ảnh trước khi chia sẻ</title>
   <meta name="description" content="Làm sạch metadata ẩn (EXIF, XMP, IPTC, C2PA), giữ nguyên ICC/DPI và tự kiểm định chất lượng ảnh trực tiếp trên thiết bị của bạn." />
-  <link rel="stylesheet" href="./styles.css?v=6" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111318'/%3E%3Cpath d='M16 7L7 12l9 5 9-5-9-5zm-9 9l9 5 9-5m-18 4l9 5 9-5' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./styles.css?v=10" />
 </head>
 <body>
   <header class="site-header">
@@ -60,6 +61,7 @@
             <button class="seg-btn" data-preset="high_fidelity" data-idx="0" type="button" data-i18n="presetHigh">Giữ nét nhất</button>
             <button class="seg-btn active" data-preset="balanced" data-idx="1" type="button" data-i18n="presetBalanced">Cân bằng</button>
             <button class="seg-btn" data-preset="strong" data-idx="2" type="button" data-i18n="presetStrong">Xử lý mạnh</button>
+            <button class="seg-btn" data-preset="deep" data-idx="3" type="button" data-i18n="presetDeep">Khử sâu</button>
           </div>
           <p id="presetDesc" class="preset-caption" data-i18n="presetDescBalanced">
             Cân bằng giữa chất lượng hiển thị sắc nét và mức làm sạch tín hiệu.
@@ -308,6 +310,6 @@
     </div>
   </div>
 
-  <script type="module" src="./app.js?v=9"></script>
+  <script type="module" src="./app.js?v=10"></script>
 </body>
 </html>

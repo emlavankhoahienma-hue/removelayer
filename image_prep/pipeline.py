@@ -25,6 +25,7 @@ from .signal_processor import (
     ConditioningParams,
     ImageContentProfile,
     analyze_image_profile,
+    apply_micro_geometric_desync,
     apply_pixel_conditioning,
     build_adaptive_params,
 )
@@ -185,14 +186,21 @@ def process_single_image(
 
     # R4: Normalize orientation BEFORE metadata removal
     orig_oriented, orientation_applied = apply_orientation(orig_img, before_report.orientation)
-    # Automatically detect and remove visible bottom-right corner mark if present (no prompt, 0 FP)
+    # Automatically detect and remove visible corner/full-image mark if present (no prompt, 0 FP)
     base_img, corner_mark_res = detect_and_remove_corner_mark(orig_oriented)
+    # Optional micro-geometric desync for Deep preset (exact W x H & alpha preserved; Q1-Q5 evaluated vs geo-registered frame)
+    if preset.geo_rotate_deg > 0.0 or preset.geo_zoom > 1.0001:
+        work_base_img = apply_micro_geometric_desync(
+            base_img, preset.geo_rotate_deg, preset.geo_zoom, preset.key, caps
+        )
+    else:
+        work_base_img = base_img
     target_format = before_report.format
     webp_lossless = (target_format == "WEBP") and _is_webp_lossless(original_raw)
 
     # R7: Per-image spatial content analysis + precomputed quality reference cache
-    profile, activity_map = analyze_image_profile(base_img, caps)
-    ref_cache = prepare_reference(base_img, caps)
+    profile, activity_map = analyze_image_profile(work_base_img, caps)
+    ref_cache = prepare_reference(work_base_img, caps)
 
     attempts: List[AttemptRecord] = []
     best_passing_bytes: Optional[bytes] = None
@@ -219,7 +227,7 @@ def process_single_image(
         )
 
         conditioned_img = apply_pixel_conditioning(
-            base_img,
+            work_base_img,
             activity_map=activity_map,
             params=params,
             preset_key=preset.key,
@@ -253,7 +261,7 @@ def process_single_image(
             icc_ok = (before_report.icc_profile is None) or (after_candidate.icc_profile == before_report.icc_profile)
             meta_clean = after_candidate.is_clean and mode_ok and size_ok and icc_ok
 
-        metrics = compute_quality_metrics(base_img, decoded_candidate, caps, ref_cache=ref_cache)
+        metrics = compute_quality_metrics(work_base_img, decoded_candidate, caps, ref_cache=ref_cache)
         gate = evaluate_quality_gate(metrics, preset.thresholds)
         last_gate = gate
 
@@ -336,13 +344,13 @@ def process_single_image(
     if best_passing_bytes is None and target_format == "JPEG" and orig_oriented.mode != "CMYK":
         png_params = build_adaptive_params(profile, preset, strength_scale=1.0, flat_guard_boost=1.0, detail_guard_boost=1.0)
         png_img = apply_pixel_conditioning(
-            base_img,
+            work_base_img,
             activity_map=activity_map,
             params=png_params,
             preset_key=preset.key,
             caps=caps,
         )
-        png_metrics = compute_quality_metrics(base_img, png_img, caps, ref_cache=ref_cache)
+        png_metrics = compute_quality_metrics(work_base_img, png_img, caps, ref_cache=ref_cache)
         png_gate = evaluate_quality_gate(png_metrics, preset.thresholds)
         if png_gate.passed:
             png_out_path = out_path.with_suffix(".png")

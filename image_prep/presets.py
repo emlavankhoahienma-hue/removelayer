@@ -63,6 +63,8 @@ class ProcessingPreset:
     max_strength_scale: float
     jpeg_quality: int
     thresholds: QualityThresholds
+    geo_rotate_deg: float = 0.0
+    geo_zoom: float = 1.0
 
     def to_dict(self) -> dict:
         return {
@@ -70,6 +72,8 @@ class ProcessingPreset:
             "name": self.name,
             "description": self.description,
             "jpeg_quality": self.jpeg_quality,
+            "geo_rotate_deg": self.geo_rotate_deg,
+            "geo_zoom": self.geo_zoom,
             "thresholds": self.thresholds.to_dict(),
         }
 
@@ -143,6 +147,37 @@ PRESETS: Dict[str, ProcessingPreset] = {
         base_filter_mix=0.18,
         max_strength_scale=2.4,
         jpeg_quality=96,
+        thresholds=QualityThresholds(
+            min_ssim=0.955,
+            min_psnr=32.5,
+            max_delta_e_mean=1.75,
+            max_delta_e_p99=5.50,
+            max_delta_e_max=12.00,
+            max_flat_delta_e_mean=0.80,
+            max_flat_delta_e_p99=2.50,
+            max_flat_delta_e_max=5.50,
+            max_flat_noise_delta=2.25,
+            max_flat_banding_index=2.70,
+            max_border_luma_shift=1.60,
+            max_border_delta_e_p99=4.00,
+            max_seam_ratio=1.28,
+            min_texture_detail_retention=0.82,
+            max_texture_detail_retention=1.20,
+            min_signal_rms_diff=0.45,
+        ),
+    ),
+    "deep": ProcessingPreset(
+        key="deep",
+        name="Khử sâu (vi dịch hình học)",
+        description="Kết hợp vi xoay ±0.45° + vi cắt 1.6% giữ nguyên kích thước W×H và khử miền tần số/DCT đa tầng.",
+        base_warp_px=0.58,
+        base_spectral_amp=2.25,
+        base_dither_amp=1.35,
+        base_filter_mix=0.20,
+        max_strength_scale=2.4,
+        jpeg_quality=96,
+        geo_rotate_deg=0.45,
+        geo_zoom=1.016,
         thresholds=QualityThresholds(
             min_ssim=0.955,
             min_psnr=32.5,

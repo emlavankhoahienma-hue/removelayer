@@ -254,13 +254,13 @@ def build_adaptive_params(
         ny, nc, dith = 0.28, 0.20, 0.28
         cy_f, cy_t = 0.85, 3.40
         cc_f, cc_t = 0.36, 1.55
-    elif pk == "strong":
-        base_warp = 1.65
+    elif pk in ("strong", "deep"):
+        base_warp = 1.68 if pk == "deep" else 1.65
         dpr_s = 0.70
         dpr_y, dpr_c = 0.92, 0.98
         eps_y, eps_c = 58.0, 128.0
         gmix_y, gmix_c = 0.86, 0.96
-        edge_lock = 0.88
+        edge_lock = 0.90 if pk == "deep" else 0.88
         ny, nc, dith = 0.82, 0.64, 0.58
         cy_f, cy_t = 2.15, 10.50
         cc_f, cc_t = 0.96, 4.60
@@ -440,6 +440,95 @@ def _multiscale_smooth_noise(h: int, w: int, rng: np.random.Generator, caps: Eng
     return np.clip(acc / std, -2.0, 2.0).astype(np.float32)
 
 
+_DCT8_C = np.array(
+    [
+        [
+            (np.sqrt(1.0 / 8.0) if u == 0 else np.sqrt(2.0 / 8.0))
+            * np.cos(np.pi * (2 * x + 1) * u / 16.0)
+            for x in range(8)
+        ]
+        for u in range(8)
+    ],
+    dtype=np.float32,
+)
+_DCT8_MID_MASK = np.array(
+    [[1.0 if (2 <= u + v <= 9) else 0.0 for v in range(8)] for u in range(8)],
+    dtype=np.float32,
+)
+
+
+def _shifted_dct_midband_coring(
+    plane: np.ndarray,
+    tau: float,
+    mix_map: np.ndarray,
+    ox: int,
+    oy: int,
+) -> np.ndarray:
+    h, w = plane.shape
+    bh = (h - oy) // 8
+    bw = (w - ox) // 8
+    if bh < 1 or bw < 1 or tau <= 0.1:
+        return plane
+    y1, x1 = oy + bh * 8, ox + bw * 8
+    sub = plane[oy:y1, ox:x1].reshape(bh, 8, bw, 8).transpose(0, 2, 1, 3)
+    coeff = np.einsum("ij,abjk,lk->abil", _DCT8_C, sub, _DCT8_C, optimize=True)
+    c2 = coeff * coeff
+    tau2 = float(tau * tau)
+    att = 1.0 - _DCT8_MID_MASK * (tau2 / (c2 + tau2))
+    cored = np.einsum("ji,abjk,kl->abil", _DCT8_C, coeff * att, _DCT8_C, optimize=True)
+    rec = cored.transpose(0, 2, 1, 3).reshape(bh * 8, bw * 8)
+    out = plane.copy()
+    m = mix_map[oy:y1, ox:x1]
+    out[oy:y1, ox:x1] = plane[oy:y1, ox:x1] * (1.0 - m) + rec * m
+    return out
+
+
+def apply_micro_geometric_desync(
+    image: Image.Image,
+    rotate_deg: float,
+    zoom: float,
+    preset_key: str,
+    caps: EngineCapabilities,
+) -> Image.Image:
+    """Deterministic imperceptible micro-rotation + minimal circumscribing crop resampled to exact W x H."""
+    if abs(rotate_deg) < 1e-4 and abs(zoom - 1.0) < 1e-4:
+        return image
+    w, h = image.size
+    if w < 64 or h < 64:
+        return image
+    arr_u8 = np.asarray(image)
+    seed = _derive_deterministic_seed(arr_u8, preset_key, "geo_v10")
+    sign = 1.0 if (seed & 1) else -1.0
+    angle_deg = sign * abs(float(rotate_deg))
+    rad = float(np.deg2rad(abs(angle_deg)))
+    min_zoom = (w * np.cos(rad) + h * np.sin(rad)) / max(1.0, float(w))
+    min_zoom_h = (h * np.cos(rad) + w * np.sin(rad)) / max(1.0, float(h))
+    eff_zoom = max(float(zoom), float(max(min_zoom, min_zoom_h)) + 0.002)
+
+    cx, cy = (w - 1) * 0.5, (h - 1) * 0.5
+    if caps.has_opencv and image.mode in ("RGB", "RGBA", "L", "LA"):
+        import cv2
+
+        m = cv2.getRotationMatrix2D((cx, cy), angle_deg, eff_zoom)
+        warped = cv2.warpAffine(
+            arr_u8,
+            m,
+            (w, h),
+            flags=cv2.INTER_CUBIC,
+            borderMode=cv2.BORDER_REFLECT_101,
+        )
+        return Image.fromarray(warped, mode=image.mode)
+
+    # Pure-Pillow fallback (Core tier, C6)
+    cos_a = float(np.cos(np.deg2rad(angle_deg))) / eff_zoom
+    sin_a = float(np.sin(np.deg2rad(angle_deg))) / eff_zoom
+    a, b = cos_a, -sin_a
+    d, e = sin_a, cos_a
+    c = cx - a * cx - b * cy
+    f = cy - d * cx - e * cy
+    return image.transform((w, h), Image.Transform.AFFINE, (a, b, c, d, e, f), resample=Image.Resampling.BICUBIC)
+
+
 def _condition_float_array(
     arr: np.ndarray,
     activity_map: np.ndarray,
@@ -540,6 +629,18 @@ def _condition_float_array(
                     mid_c = _box_filter_fast(ycc[..., ch_i], 2, caps) - _box_filter_fast(ycc[..., ch_i], 7, caps)
                     keep_c = (mid_c * mid_c) / (mid_c * mid_c + tm_c * tm_c)
                     ycc[..., ch_i] -= (mid_c * (1.0 - keep_c)) * c_mid_wt
+
+            # Shifted-grid 8x8 DCT mid-band soft-coring (off-grid origin prevents 8px seam while scrubbing DCT carriers!)
+            if params.filter_mix >= 0.35 and min(h, w) >= 32:
+                ox_dct = 2 + int(seed % 4)
+                oy_dct = 2 + int((seed >> 3) % 4)
+                tau_dct_y = 4.5 + 3.2 * min(1.35, params.strength_scale)
+                mix_dct_y = (0.48 * params.filter_mix * activity_map * b_taper).astype(np.float32)
+                ycc[..., 0] = _shifted_dct_midband_coring(ycc[..., 0], tau_dct_y, mix_dct_y, ox_dct, oy_dct)
+                tau_dct_c = 5.5 + 3.5 * min(1.35, params.strength_scale)
+                mix_dct_c = (0.55 * params.guided_mix_c * (0.20 + 0.80 * activity_map) * luma_guard * b_taper).astype(np.float32)
+                ycc[..., 1] = _shifted_dct_midband_coring(ycc[..., 1], tau_dct_c, mix_dct_c, ox_dct, oy_dct)
+                ycc[..., 2] = _shifted_dct_midband_coring(ycc[..., 2], tau_dct_c, mix_dct_c, ox_dct, oy_dct)
         else:
             gf_y = _guided_filter(ycc, 2, params.guided_eps_y, caps)
             my_g = (params.filter_mix * (0.38 + 0.62 * activity_map) * b_taper).astype(np.float32)

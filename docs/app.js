@@ -1,65 +1,141 @@
-import { inspectBrowserFile, processBrowserFile } from './engine.js?v=9';
-import { TRANSLATIONS } from './i18n.js?v=9';
-import { buildZipBlob } from './zip.js?v=9';
+import { inspectBrowserFile, processBrowserFile, applyManualRemovalToBuffer } from './engine.js?v=10';
+import { TRANSLATIONS } from './i18n.js?v=10';
+import { buildZipBlob } from './zip.js?v=10';
 
 const isDesktop = () => Boolean(window.pywebview && window.pywebview.api);
 const webSessionId = 's_' + Math.random().toString(36).slice(2, 10);
 
-// Dedicated Web Worker runner (keeps UI 60fps responsive & prevents tab freezes on mobile/desktop)
-let workerInstance = null;
+// Adaptive Multi-Core Web Worker Pool (Desktop up to 4 parallel cores, Mobile memory-safe 1-2 cores)
+let workerPool = [];
 let workerFailed = false;
 let workerReqId = 1;
+let idleCleanupTimer = null;
 const workerPending = new Map();
 
 function canUseWorker() {
   return !workerFailed && typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined';
 }
 
-function getWorker() {
-  if (!canUseWorker()) return null;
-  if (!workerInstance) {
-    try {
-      workerInstance = new Worker('./worker.js?v=9', { type: 'module' });
-      workerInstance.onmessage = (e) => {
-        const { id, ok, outputBuffer, outputMime, report, error } = e.data;
-        const job = workerPending.get(id);
-        if (!job) return;
-        workerPending.delete(id);
-        if (ok) job.resolve({ outputBlob: new Blob([outputBuffer], { type: outputMime }), report });
-        else job.reject(new Error(error || 'Worker processing error'));
-      };
-      workerInstance.onerror = () => {
-        workerFailed = true;
-        workerInstance = null;
-        for (const [, job] of workerPending) job.reject(new Error('WORKER_UNAVAILABLE'));
-        workerPending.clear();
-      };
-    } catch {
-      workerFailed = true;
-      workerInstance = null;
-    }
-  }
-  return workerInstance;
+function isMobileDevice() {
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
 }
 
-async function processInBrowserOptimized(file, presetKey, options = {}) {
-  const worker = getWorker();
+function computePoolSize(todoItems) {
+  if (!canUseWorker() || todoItems.length <= 1) return 1;
+  const cores = Math.max(2, Number(navigator.hardwareConcurrency || 4));
+  const memGb = Number(navigator.deviceMemory || (isMobileDevice() ? 4 : 8));
+  let maxMp = 0;
+  for (const it of todoItems) {
+    if (it.inspection && it.inspection.width && it.inspection.height) {
+      const mp = (it.inspection.width * it.inspection.height) / 1e6;
+      if (mp > maxMp) maxMp = mp;
+    }
+  }
+  if (isMobileDevice() || memGb <= 3) {
+    if (maxMp > 10 || memGb <= 2) return 1;
+    return Math.min(2, todoItems.length);
+  }
+  if (maxMp > 16) return Math.min(2, todoItems.length);
+  return Math.min(4, Math.max(2, Math.min(cores - 1, Math.ceil(cores * 0.75))), todoItems.length);
+}
+
+function terminateWorkerPool() {
+  if (idleCleanupTimer) { clearTimeout(idleCleanupTimer); idleCleanupTimer = null; }
+  for (const w of workerPool) {
+    try { w.terminate(); } catch { /* ignore */ }
+  }
+  workerPool = [];
+}
+
+function schedulePoolIdleCleanup() {
+  if (idleCleanupTimer) clearTimeout(idleCleanupTimer);
+  idleCleanupTimer = setTimeout(() => {
+    if (workerPending.size === 0 && !state.running) terminateWorkerPool();
+  }, 15000);
+}
+
+function createPoolWorker() {
+  const w = new Worker('./worker.js?v=10', { type: 'module' });
+  w.onmessage = (e) => {
+    const { id, ok, outputBuffer, outputMime, report, manualResult, error } = e.data;
+    const job = workerPending.get(id);
+    if (!job) return;
+    workerPending.delete(id);
+    if (ok) {
+      job.resolve({ outputBlob: new Blob([outputBuffer], { type: outputMime }), report, manualResult });
+    } else {
+      job.reject(new Error(error || 'Worker processing error'));
+    }
+    schedulePoolIdleCleanup();
+  };
+  w.onerror = () => {
+    workerFailed = true;
+    terminateWorkerPool();
+    for (const [, job] of workerPending) job.reject(new Error('WORKER_UNAVAILABLE'));
+    workerPending.clear();
+  };
+  return w;
+}
+
+function ensureWorkerPool(size) {
+  if (!canUseWorker()) return [];
+  if (idleCleanupTimer) { clearTimeout(idleCleanupTimer); idleCleanupTimer = null; }
+  const target = Math.max(1, Math.min(4, size));
+  while (workerPool.length < target) {
+    try {
+      workerPool.push(createPoolWorker());
+    } catch {
+      workerFailed = true;
+      terminateWorkerPool();
+      return [];
+    }
+  }
+  return workerPool;
+}
+
+async function runOnWorker(worker, msg, transfer) {
+  const id = workerReqId++;
+  return new Promise((resolve, reject) => {
+    workerPending.set(id, { resolve, reject });
+    worker.postMessage({ id, ...msg }, transfer);
+  });
+}
+
+async function processInBrowserOptimized(file, presetKey, options = {}, workerOverride = null) {
+  const worker = workerOverride || ensureWorkerPool(1)[0] || null;
   if (worker) {
     try {
       const buf = await file.arrayBuffer();
-      const id = workerReqId++;
-      return await new Promise((resolve, reject) => {
-        workerPending.set(id, { resolve, reject });
-        worker.postMessage(
-          { id, buffer: buf, filename: file.name, mimeType: file.type, presetKey, options },
-          [buf]
-        );
-      });
+      return await runOnWorker(
+        worker,
+        { type: 'process', buffer: buf, filename: file.name, mimeType: file.type, presetKey, options },
+        [buf]
+      );
     } catch (err) {
       if (String(err && err.message) !== 'WORKER_UNAVAILABLE') throw err;
     }
   }
   return processBrowserFile(file, presetKey, options);
+}
+
+async function manualRemoveInBrowser(blob, filename, clickX, clickY) {
+  const mimeType = blob.type || 'image/png';
+  const buf = await blob.arrayBuffer();
+  const worker = ensureWorkerPool(1)[0] || null;
+  if (worker) {
+    try {
+      return await runOnWorker(
+        worker,
+        { type: 'manual_remove', buffer: buf, filename, mimeType, clickX, clickY },
+        [buf]
+      );
+    } catch (err) {
+      if (String(err && err.message) !== 'WORKER_UNAVAILABLE') throw err;
+    }
+  }
+  const raw = new Uint8Array(await blob.arrayBuffer());
+  const { outputBytes, outputMime, manualResult } = await applyManualRemovalToBuffer(raw, filename, mimeType, clickX, clickY);
+  return { outputBlob: new Blob([outputBytes], { type: outputMime }), manualResult };
 }
 
 function detectInitialLang() {
@@ -127,11 +203,12 @@ document.getElementById('headerLangBtn').addEventListener('click', toggleLanguag
 document.getElementById('footerLangBtn').addEventListener('click', toggleLanguage);
 
 // Preset Segmented Control
-const PRESET_INDEX = { high_fidelity: 0, balanced: 1, strong: 2 };
+const PRESET_INDEX = { high_fidelity: 0, balanced: 1, strong: 2, deep: 3 };
 const PRESET_DESC_KEY = {
   high_fidelity: 'presetDescHigh',
   balanced: 'presetDescBalanced',
   strong: 'presetDescStrong',
+  deep: 'presetDescDeep',
 };
 
 function updatePresetUI() {
@@ -230,12 +307,19 @@ function openCompareModal(item) {
   }
 
   if (!beforeSrc || !afterSrc) return;
+  const canSpotRemove = Boolean(item.outputBlob);
   document.getElementById('compareTitle').textContent = `${t('compareTitle')} — ${item.report ? item.report.filename : item.path}`;
   document.getElementById('compareBody').innerHTML = `
+    ${canSpotRemove ? `
+      <div class="compare-tools">
+        <button id="spotModeBtn" class="btn btn-secondary btn-sm" type="button">${esc(t('btnManualSpot'))}</button>
+        <p id="spotHint" class="compare-tool-hint">${esc(t('manualSpotHint'))}</p>
+      </div>
+    ` : ''}
     <div id="compareStage" class="compare-stage">
-      <img src="${beforeSrc}" alt="${esc(t('compareLeft'))}" draggable="false" />
+      <img id="compareBeforeImg" src="${beforeSrc}" alt="${esc(t('compareLeft'))}" draggable="false" />
       <div id="compareAfterLayer" class="compare-after-layer" style="clip-path: inset(0 0 0 50%);">
-        <img src="${afterSrc}" alt="${esc(t('compareRight'))}" draggable="false" />
+        <img id="compareAfterImg" src="${afterSrc}" alt="${esc(t('compareRight'))}" draggable="false" />
       </div>
       <div id="compareLine" class="compare-line" style="left: 50%;">
         <div class="compare-knob">↔</div>
@@ -251,7 +335,22 @@ function openCompareModal(item) {
   const stage = document.getElementById('compareStage');
   const layer = document.getElementById('compareAfterLayer');
   const line = document.getElementById('compareLine');
+  const afterImg = document.getElementById('compareAfterImg');
+  const spotBtn = document.getElementById('spotModeBtn');
+  const spotHint = document.getElementById('spotHint');
   let dragging = false;
+  let spotMode = false;
+  let spotBusy = false;
+
+  if (spotBtn) {
+    spotBtn.addEventListener('click', () => {
+      if (spotBusy) return;
+      spotMode = !spotMode;
+      stage.classList.toggle('spot-mode', spotMode);
+      spotBtn.classList.toggle('btn-spot-active', spotMode);
+      spotBtn.textContent = spotMode ? t('btnManualSpotActive') : t('btnManualSpot');
+    });
+  }
 
   const move = (clientX) => {
     const rect = stage.getBoundingClientRect();
@@ -259,8 +358,48 @@ function openCompareModal(item) {
     layer.style.clipPath = `inset(0 0 0 ${pct}%)`;
     line.style.left = `${pct}%`;
   };
-  stage.addEventListener('pointerdown', (e) => { dragging = true; stage.setPointerCapture(e.pointerId); move(e.clientX); });
-  stage.addEventListener('pointermove', (e) => { if (dragging) move(e.clientX); });
+
+  stage.addEventListener('pointerdown', async (e) => {
+    if (spotMode && canSpotRemove) {
+      if (spotBusy) return;
+      const rect = afterImg.getBoundingClientRect();
+      const natW = afterImg.naturalWidth || 0;
+      const natH = afterImg.naturalHeight || 0;
+      if (!natW || !natH) return;
+      // Map click coordinates accurately through object-fit: contain letterboxing
+      const scale = Math.min(rect.width / natW, rect.height / natH);
+      const dispW = natW * scale;
+      const dispH = natH * scale;
+      const offX = rect.left + (rect.width - dispW) * 0.5;
+      const offY = rect.top + (rect.height - dispH) * 0.5;
+      const ix = (e.clientX - offX) / scale;
+      const iy = (e.clientY - offY) / scale;
+      if (ix < 0 || iy < 0 || ix >= natW || iy >= natH) return;
+
+      spotBusy = true;
+      if (spotHint) spotHint.textContent = t('manualSpotWorking');
+      try {
+        const fname = item.report ? item.report.filename : (item.file ? item.file.name : 'image.png');
+        const res = await manualRemoveInBrowser(item.outputBlob, fname, ix, iy);
+        if (res && res.outputBlob) {
+          item.outputBlob = res.outputBlob;
+          const nextUrl = URL.createObjectURL(res.outputBlob);
+          state.compareUrlsToRevoke.push(nextUrl);
+          afterImg.src = nextUrl;
+          if (spotHint) spotHint.textContent = t('manualSpotDone');
+        }
+      } catch (err) {
+        if (spotHint) spotHint.textContent = String(err && err.message ? err.message : err);
+      } finally {
+        spotBusy = false;
+      }
+      return;
+    }
+    dragging = true;
+    stage.setPointerCapture(e.pointerId);
+    move(e.clientX);
+  });
+  stage.addEventListener('pointermove', (e) => { if (dragging && !spotMode) move(e.clientX); });
   stage.addEventListener('pointerup', () => { dragging = false; });
 }
 
@@ -294,11 +433,15 @@ async function collectEntryFiles(entry, prefix = '') {
 async function ingestBrowserFiles(fileEntries) {
   if (!fileEntries.length) return;
   const supported = /\.(jpe?g|png|webp|tiff?|bmp)$/i;
-  const added = [];
+  const validEntries = fileEntries.filter(({ file }) => supported.test(file.name) || (file.type && file.type.startsWith('image/')));
+  if (!validEntries.length) return;
 
-  for (const { file, relPath } of fileEntries) {
-    if (!supported.test(file.name) && !(file.type && file.type.startsWith('image/'))) continue;
+  const added = new Array(validEntries.length).fill(null);
+  let cursor = 0;
+  const concurrency = Math.min(4, validEntries.length);
 
+  const ingestOne = async (idx) => {
+    const { file, relPath } = validEntries[idx];
     if (state.runtime === 'localhost') {
       try {
         const [{ thumbBlob }, resp] = await Promise.all([
@@ -314,8 +457,8 @@ async function ingestBrowserFiles(fileEntries) {
           }),
         ]);
         const data = await resp.json();
-        if (data.skipped) continue;
-        added.push({
+        if (data.skipped) return;
+        added[idx] = {
           id: data.path || `${file.name}_${Date.now()}_${Math.random()}`,
           path: data.path,
           file,
@@ -327,10 +470,10 @@ async function ingestBrowserFiles(fileEntries) {
           error: data.error || null,
           working: false,
           expandedMode: null,
-        });
+        };
       } catch (err) {
-        added.push({
-          id: `${file.name}_${Date.now()}`,
+        added[idx] = {
+          id: `${file.name}_${Date.now()}_${idx}`,
           path: file.name,
           file,
           thumbUrl: null,
@@ -341,12 +484,12 @@ async function ingestBrowserFiles(fileEntries) {
           error: String(err),
           working: false,
           expandedMode: null,
-        });
+        };
       }
     } else {
       try {
         const { inspection, thumbBlob } = await inspectBrowserFile(file);
-        added.push({
+        added[idx] = {
           id: `${relPath || file.name}_${file.size}_${file.lastModified}`,
           path: relPath || file.name,
           file,
@@ -358,10 +501,10 @@ async function ingestBrowserFiles(fileEntries) {
           error: null,
           working: false,
           expandedMode: null,
-        });
+        };
       } catch (err) {
-        added.push({
-          id: `${file.name}_${Date.now()}`,
+        added[idx] = {
+          id: `${file.name}_${Date.now()}_${idx}`,
           path: file.name,
           file,
           thumbUrl: null,
@@ -372,11 +515,20 @@ async function ingestBrowserFiles(fileEntries) {
           error: String(err),
           working: false,
           expandedMode: null,
-        });
+        };
       }
     }
-  }
-  mergeItems(added);
+  };
+
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      while (cursor < validEntries.length) {
+        const idx = cursor++;
+        await ingestOne(idx);
+      }
+    })
+  );
+  mergeItems(added.filter(Boolean));
 }
 
 function mergeItems(newItems) {
@@ -501,6 +653,7 @@ document.getElementById('clearBtn').addEventListener('click', () => {
     if (it.thumbUrl) URL.revokeObjectURL(it.thumbUrl);
   }
   state.items = [];
+  terminateWorkerPool();
   renderWorkspace();
 });
 
@@ -725,6 +878,7 @@ function renderWorkspace() {
               <span class="item-name" title="${esc(name)}">${esc(name)}</span>
               ${dims ? `<span style="font-size:12px;color:var(--ink-muted)">${dims}</span>` : ''}
               <span class="pill-status ${badgeCls}">${esc(badgeTxt)}</span>
+              ${rep && rep.elapsed_ms ? `<span class="item-time-tag">${(rep.elapsed_ms / 1000).toFixed(1)}s</span>` : ''}
             </div>
             <div class="item-meta-line">${esc(lineTxt)}</div>
           </div>
@@ -865,25 +1019,56 @@ document.getElementById('runBtn').addEventListener('click', async () => {
     return;
   }
 
-  // Off-main-thread Web Worker batch loop (UI stays silky 60fps on phones & PCs!)
-  const total = state.items.length;
-  for (let i = 0; i < total; i++) {
-    const it = state.items[i];
+  // True Multi-Core Adaptive Web Worker Pool (Desktop up to 4 cores, Mobile memory-safe 1-2 cores)
+  const todo = [];
+  for (const it of state.items) {
     if (!it.file || it.error || (it.report && it.report.passed && it.report.preset_key === state.preset)) {
       it.working = false;
-      continue;
+    } else {
+      todo.push(it);
     }
-    setProgress(true, t('progressLabel', i + 1, total, it.file.name), Math.round((i / total) * 100));
-    try {
-      const { outputBlob, report } = await processInBrowserOptimized(it.file, state.preset);
-      it.outputBlob = outputBlob;
-      it.report = report;
-    } catch (err) {
-      it.error = String(err && err.message ? err.message : err);
-    }
-    it.working = false;
-    setProgress(true, t('progressLabel', i + 1, total, it.file.name), Math.round(((i + 1) / total) * 100));
-    renderWorkspace();
+  }
+
+  const total = todo.length;
+  if (total > 0) {
+    const poolSize = computePoolSize(todo);
+    const pool = ensureWorkerPool(poolSize);
+    const concurrency = pool.length > 0 ? pool.length : 1;
+    let nextIdx = 0;
+    let doneCount = 0;
+
+    setProgress(
+      true,
+      concurrency > 1 ? t('progressParallel', 0, total, concurrency) : t('progressLabel', 1, total, todo[0].file.name),
+      5
+    );
+
+    const runWorkerSlot = async (slotIdx) => {
+      const worker = pool[slotIdx] || null;
+      while (nextIdx < total) {
+        const myIdx = nextIdx++;
+        const it = todo[myIdx];
+        try {
+          const { outputBlob, report } = await processInBrowserOptimized(it.file, state.preset, {}, worker);
+          it.outputBlob = outputBlob;
+          it.report = report;
+        } catch (err) {
+          it.error = String(err && err.message ? err.message : err);
+        }
+        it.working = false;
+        doneCount++;
+        const pct = Math.round((doneCount / total) * 100);
+        setProgress(
+          true,
+          concurrency > 1 ? t('progressParallel', doneCount, total, concurrency) : t('progressLabel', doneCount, total, it.file.name),
+          pct
+        );
+        renderWorkspace();
+      }
+    };
+
+    await Promise.all(Array.from({ length: concurrency }, (_, s) => runWorkerSlot(s)));
+    schedulePoolIdleCleanup();
   }
 
   state.running = false;

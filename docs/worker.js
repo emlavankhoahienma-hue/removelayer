@@ -1,13 +1,32 @@
 /**
- * Dedicated Web Worker for RemoveLayer.
- * Keeps browser UI thread 100% responsive (60fps) on mobile & desktop even for 12MP-48MP photos.
+ * Dedicated Web Worker for RemoveLayer (v10).
+ * Supports parallel multi-core WorkerPool processing + 1-click surgical manual spot removal.
  */
-import { processImageBuffer } from './engine.js?v=9';
+import { processImageBuffer, applyManualRemovalToBuffer } from './engine.js?v=10';
 
 self.onmessage = async (e) => {
-  const { id, buffer, filename, mimeType, presetKey, options } = e.data;
+  const { id, type = 'process', buffer, filename, mimeType, presetKey, options, clickX, clickY } = e.data;
   try {
     const raw = new Uint8Array(buffer);
+    if (type === 'manual_remove') {
+      const { outputBytes, outputMime, manualResult } = await applyManualRemovalToBuffer(
+        raw,
+        filename,
+        mimeType,
+        clickX,
+        clickY
+      );
+      const outBuf = outputBytes.buffer.slice(
+        outputBytes.byteOffset,
+        outputBytes.byteOffset + outputBytes.byteLength
+      );
+      self.postMessage(
+        { id, ok: true, outputBuffer: outBuf, outputMime, manualResult },
+        [outBuf]
+      );
+      return;
+    }
+
     const { outputBytes, outputMime, report } = await processImageBuffer(
       raw,
       filename,
