@@ -1,7 +1,7 @@
-import { inspectBrowserFile, processBrowserFile, applyManualRemovalToBuffer } from './engine.js?v=16';
-import { TRANSLATIONS } from './i18n.js?v=16';
-import { buildZipBlob } from './zip.js?v=16';
-import { playHalftone3DLoading, playHalftone3DReveal } from './halftone3d.js?v=16';
+import { inspectBrowserFile, processBrowserFile, applyManualRemovalToBuffer } from './engine.js?v=17';
+import { TRANSLATIONS } from './i18n.js?v=17';
+import { buildZipBlob } from './zip.js?v=17';
+import { createHalftone3DSession, playHalftone3DReveal } from './halftone3d.js?v=17';
 
 const isDesktop = () => Boolean(window.pywebview && window.pywebview.api);
 const webSessionId = 's_' + Math.random().toString(36).slice(2, 10);
@@ -56,7 +56,7 @@ function schedulePoolIdleCleanup() {
 }
 
 function createPoolWorker() {
-  const w = new Worker('./worker.js?v=16', { type: 'module' });
+  const w = new Worker('./worker.js?v=17', { type: 'module' });
   w.onmessage = (e) => {
     const data = e.data || {};
     const job = workerPending.get(data.id);
@@ -173,15 +173,19 @@ const state = {
 };
 
 function cancelReveal(key) {
-  const stop = state.activeReveals.get(key);
-  if (stop) {
-    stop();
+  const entry = state.activeReveals.get(key);
+  if (entry) {
+    if (typeof entry === 'function') entry();
+    else if (typeof entry.destroy === 'function') entry.destroy();
     state.activeReveals.delete(key);
   }
 }
 
 function cancelAllReveals() {
-  for (const stop of state.activeReveals.values()) stop();
+  for (const entry of state.activeReveals.values()) {
+    if (typeof entry === 'function') entry();
+    else if (typeof entry.destroy === 'function') entry.destroy();
+  }
   state.activeReveals.clear();
 }
 
@@ -880,47 +884,34 @@ function buildItemCardHtml(it, idx) {
     }
   }
 
-  const thumbClasses = ['thumb-frame'];
-  if (it.working) thumbClasses.push('is-working');
   const allowLargeStage = state.items.length <= 4;
-  const showLoadingStage = Boolean(it.working && allowLargeStage);
-  const showResultStage = Boolean(rep && !it.working && (it.afterThumbUrl || it.afterServerUrl) && allowLargeStage);
-  if (it.justFinished && !showResultStage && it.afterThumbUrl) thumbClasses.push('is-revealing');
+  const previewSrc = it.afterThumbUrl || it.afterServerUrl || it.thumbUrl || '';
+  const hasPreview = Boolean(previewSrc);
+  const showSingleLargePreview = allowLargeStage && hasPreview;
+  const showCompactThumb = !showSingleLargePreview && hasPreview;
+  const isFinished = Boolean(rep && !it.working);
 
-  let thumbInner = '';
-  if (it.afterThumbUrl) {
-    thumbInner = `<img class="item-thumb" src="${it.afterThumbUrl}" alt="" />`;
-  } else if (it.thumbUrl) {
-    thumbInner = `<img class="item-thumb" src="${it.thumbUrl}" alt="" />`;
-  }
+  const compactThumbHtml = showCompactThumb
+    ? `<div class="thumb-frame${it.working ? ' is-working' : ''}">
+         <img class="item-thumb" src="${esc(previewSrc)}" alt="" />
+         <span class="thumb-scan-line" aria-hidden="true"></span>
+       </div>`
+    : '';
 
-  const previewSrc = it.afterThumbUrl || it.afterServerUrl || '';
-  const aspectVal = (ins && ins.width && ins.height)
-    ? Math.max(0.55, Math.min(2.2, ins.width / ins.height)).toFixed(4)
-    : '1.3333';
-  const stageStyle = `style="aspect-ratio:${aspectVal}"`;
-  let resultStageHtml = '';
-  if (showLoadingStage) {
-    resultStageHtml = `
-      <div class="item-result-wrap">
-        <div class="item-result-stage is-loading-ht3d" ${stageStyle} aria-hidden="true"></div>
-      </div>`;
-  } else if (showResultStage) {
-    resultStageHtml = `
-      <div class="item-result-wrap">
-        <div class="item-result-frame">
-          <button class="item-result-stage js-compare${it.justFinished ? ' is-ht3d-pending' : ''}" ${stageStyle} data-idx="${idx}" type="button" aria-label="${esc(t('btnCompare'))}">
-            <img class="item-result-img" src="${esc(previewSrc)}" alt="${esc(name)}" decoding="async" />
-          </button>
-          <button class="ht3d-replay-btn js-replay-ht3d" data-idx="${idx}" type="button" title="${esc(t('btnReplay3d'))}" aria-label="${esc(t('btnReplay3d'))}">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polyline points="1 4 1 10 7 10"></polyline>
-              <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
-            </svg>
-          </button>
-        </div>
-      </div>`;
-  }
+  const singlePreviewHtml = showSingleLargePreview
+    ? `<div class="item-preview-wrap">
+         <div class="item-preview-box${isFinished ? ' is-clickable js-compare' : ''}" data-idx="${idx}"${isFinished ? ` role="button" tabindex="0" aria-label="${esc(t('btnCompare'))}"` : ''}>
+           <img class="item-preview-img" src="${esc(previewSrc)}" alt="${esc(name)}" />
+           ${isFinished ? `
+             <button class="ht3d-replay-btn js-replay-ht3d" data-idx="${idx}" type="button" title="${esc(t('btnReplay3d'))}" aria-label="${esc(t('btnReplay3d'))}">
+               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                 <polyline points="1 4 1 10 7 10"></polyline>
+                 <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
+               </svg>
+             </button>` : ''}
+         </div>
+       </div>`
+    : '';
 
   const cardClasses = ['item-card'];
   if (it.working) cardClasses.push('is-working');
@@ -946,10 +937,7 @@ function buildItemCardHtml(it, idx) {
   return `
     <div class="${cardClasses.join(' ')}" data-idx="${idx}">
       <div class="item-main">
-        <div class="${thumbClasses.join(' ')}">
-          ${thumbInner}
-          <span class="thumb-scan-line" aria-hidden="true"></span>
-        </div>
+        ${compactThumbHtml}
         <div class="item-info">
           <div class="item-head-row">
             <span class="item-name" title="${esc(name)}">${esc(name)}</span>
@@ -962,15 +950,25 @@ function buildItemCardHtml(it, idx) {
         </div>
         ${primaryActions ? `<div class="item-actions">${primaryActions}</div>` : ''}
       </div>
-      ${resultStageHtml}
-      ${metaToggle ? `<div class="item-sub-actions">${metaToggle}</div>` : ''}
+      ${singlePreviewHtml}
+      ${metaToggle ? `<div class="item-sub-actions${showSingleLargePreview ? ' no-thumb-pad' : ''}">${metaToggle}</div>` : ''}
       ${renderMetaDrawerHtml(it)}
     </div>`;
 }
 
 function bindCardEvents(rootEl) {
   rootEl.querySelectorAll('.js-dl-one').forEach(b => b.addEventListener('click', () => downloadItemOutput(state.items[Number(b.dataset.idx)])));
-  rootEl.querySelectorAll('.js-compare').forEach(b => b.addEventListener('click', () => openCompareModal(state.items[Number(b.dataset.idx)])));
+  rootEl.querySelectorAll('.js-compare').forEach(b => {
+    b.addEventListener('click', () => openCompareModal(state.items[Number(b.dataset.idx)]));
+    if (b.tagName !== 'BUTTON') {
+      b.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openCompareModal(state.items[Number(b.dataset.idx)]);
+        }
+      });
+    }
+  });
   rootEl.querySelectorAll('.js-replay-ht3d').forEach(b => b.addEventListener('click', (e) => {
     e.stopPropagation();
     const idx = Number(b.dataset.idx);
@@ -1029,7 +1027,7 @@ function bindCardEvents(rootEl) {
     state.running = false;
     setProgress(false);
     syncToolbarControls();
-    replaceCardInPlace(idx);
+    finishCardInPlace(idx);
     it.justFinished = false;
   }));
 }
@@ -1045,46 +1043,108 @@ function patchCardProgressDOM(idx, it) {
 
 function startCardLoadingEffect(cardEl, it, idx) {
   if (!cardEl || !it || !it.working) return;
-  const loadStage = cardEl.querySelector('.item-result-stage.is-loading-ht3d');
-  if (!loadStage) return;
+  const previewBox = cardEl.querySelector('.item-preview-box');
+  const previewImg = previewBox ? previewBox.querySelector('.item-preview-img') : null;
+  if (!previewBox || !previewImg) return;
   const key = `card_${idx}`;
   cancelReveal(key);
-  state.activeReveals.set(key, playHalftone3DLoading(loadStage));
+  const session = createHalftone3DSession(previewBox, previewImg, { fit: 'contain', durationMs: 1250 });
+  state.activeReveals.set(key, session);
+  session.startLoading(previewImg);
 }
 
 function triggerCardReveal(cardEl, it, idx, force = false) {
   if (!cardEl || !it || (!it.justFinished && !force)) return;
   const key = `card_${idx}`;
-  cancelReveal(key);
+  const previewBox = cardEl.querySelector('.item-preview-box');
+  const previewImg = previewBox ? previewBox.querySelector('.item-preview-img') : null;
 
-  const stageEl = cardEl.querySelector('.item-result-stage');
-  const stageImg = stageEl ? stageEl.querySelector('.item-result-img') : null;
-  if (stageEl && stageImg) {
+  if (previewBox && previewImg) {
     if (!force && idx === 0) {
-      const r = stageEl.getBoundingClientRect();
+      const r = previewBox.getBoundingClientRect();
       if (r.bottom > window.innerHeight || r.top < 72) {
-        stageEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        previewBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
     }
-    stageEl.classList.remove('is-ht3d-pending');
-    state.activeReveals.set(key, playHalftone3DReveal(stageEl, stageImg, {
-      fit: 'contain',
-      durationMs: 1450,
+    const existing = state.activeReveals.get(key);
+    if (!force && existing && typeof existing.transitionToReveal === 'function') {
+      // Zero-hitch handoff on the exact same running WebGL context & shader!
+      existing.transitionToReveal(previewImg, {
+        durationMs: 1250,
+        onComplete: () => state.activeReveals.delete(key),
+      });
+      return;
+    }
+    cancelReveal(key);
+    const session = createHalftone3DSession(previewBox, previewImg, { fit: 'contain', durationMs: 1250 });
+    state.activeReveals.set(key, session);
+    session.transitionToReveal(previewImg, {
+      durationMs: 1250,
       onComplete: () => state.activeReveals.delete(key),
-    }));
+    });
     return;
   }
 
+  cancelReveal(key);
   const thumbEl = cardEl.querySelector('.thumb-frame');
   const thumbImg = thumbEl ? thumbEl.querySelector('.item-thumb') : null;
   if (thumbEl && thumbImg) {
     state.activeReveals.set(key, playHalftone3DReveal(thumbEl, thumbImg, {
       fit: 'cover',
-      compact: true,
-      durationMs: 900,
+      durationMs: 850,
       onComplete: () => state.activeReveals.delete(key),
     }));
   }
+}
+
+/**
+ * Seamlessly update a finished card's header & buttons IN PLACE while preserving its
+ * live .item-preview-box & WebGL context so loading -> reveal morphs with ZERO hitch!
+ */
+function finishCardInPlace(idx) {
+  const it = state.items[idx];
+  const cardEl = document.querySelector(`#itemList .item-card[data-idx="${idx}"]`);
+  const existingSession = state.activeReveals.get(`card_${idx}`);
+  const liveBox = cardEl ? cardEl.querySelector('.item-preview-box') : null;
+  const liveImg = liveBox ? liveBox.querySelector('.item-preview-img') : null;
+  const nextSrc = it ? (it.afterThumbUrl || it.afterServerUrl || '') : '';
+
+  if (!it || !cardEl || !liveBox || !liveImg || !existingSession || typeof existingSession.transitionToReveal !== 'function' || !nextSrc) {
+    replaceCardInPlace(idx);
+    return;
+  }
+
+  // Parse updated card HTML to swap ONLY the header + drawer cleanly, preserving liveBox & its WebGL canvas
+  const tpl = document.createElement('template');
+  tpl.innerHTML = buildItemCardHtml(it, idx).trim();
+  const freshCard = tpl.content.firstElementChild;
+
+  cardEl.className = freshCard.className;
+  const oldMain = cardEl.querySelector('.item-main');
+  const newMain = freshCard.querySelector('.item-main');
+  if (oldMain && newMain) {
+    oldMain.replaceWith(newMain);
+    bindCardEvents(newMain);
+  }
+  const oldDrawer = cardEl.querySelector('.item-drawer');
+  const newDrawer = freshCard.querySelector('.item-drawer');
+  if (oldDrawer && newDrawer) oldDrawer.replaceWith(newDrawer);
+  else if (oldDrawer && !newDrawer) oldDrawer.remove();
+
+  // Upgrade previewBox to clickable + add Replay button without detaching the running WebGL canvas
+  liveBox.classList.add('is-clickable', 'js-compare');
+  liveBox.setAttribute('role', 'button');
+  liveBox.setAttribute('tabindex', '0');
+  liveBox.setAttribute('aria-label', t('btnCompare'));
+  if (!liveBox.querySelector('.js-replay-ht3d')) {
+    const freshReplay = freshCard.querySelector('.js-replay-ht3d');
+    if (freshReplay) liveBox.appendChild(freshReplay);
+  }
+  bindCardEvents(liveBox.parentElement || liveBox);
+
+  // Swap cleaned image source & transition seamlessly on the same live WebGL context!
+  liveImg.src = nextSrc;
+  triggerCardReveal(cardEl, it, idx);
 }
 
 function replaceCardInPlace(idx) {
@@ -1177,7 +1237,7 @@ window.onBatchProgress = function (idx, total, filename, report) {
         match.afterServerUrl = `/api/file?path=${encodeURIComponent(report.output_path)}&t=${Date.now()}`;
       }
       syncToolbarControls();
-      replaceCardInPlace(matchIdx);
+      finishCardInPlace(matchIdx);
       match.justFinished = false;
     }
   }
@@ -1344,7 +1404,7 @@ document.getElementById('runBtn').addEventListener('click', async () => {
       it.stage = 'done';
       doneCount++;
       syncToolbarControls();
-      replaceCardInPlace(idx);
+      finishCardInPlace(idx);
       it.justFinished = false;
       updateGlobalProgress(it, 'done');
     }

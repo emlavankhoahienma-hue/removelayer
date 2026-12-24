@@ -1,4 +1,4 @@
-import { detectAndRemoveCornerMarkInPlace, removeCornerMarkAtPoint } from './corner_v8.js?v=16';
+import { detectAndRemoveCornerMarkInPlace, removeCornerMarkAtPoint } from './corner_v8.js?v=17';
 export { detectAndRemoveCornerMarkInPlace, removeCornerMarkAtPoint };
 
 /**
@@ -2198,15 +2198,15 @@ export async function inspectBrowserFile(file) {
   const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
   const w = bmp.width;
   const h = bmp.height;
-  // Generate lightweight 128px thumbnail so mobile browser never holds full-res GPU textures for list items
-  const thumbScale = Math.min(1, 128 / Math.max(w, h));
+  // Lightweight 480px preview (~20-35KB) so the card's single preview is crisp before & during processing
+  const thumbScale = Math.min(1, 480 / Math.max(w, h));
   const tw = Math.max(1, Math.round(w * thumbScale));
   const th = Math.max(1, Math.round(h * thumbScale));
   const tc = createWorkCanvas(tw, th);
   const tctx = tc.getContext('2d');
   tctx.drawImage(bmp, 0, 0, tw, th);
   bmp.close();
-  const thumbBytes = await canvasToUint8(tc, 'image/jpeg', 0.8);
+  const thumbBytes = await canvasToUint8(tc, 'image/jpeg', 0.84);
   const thumbBlob = new Blob([thumbBytes], { type: 'image/jpeg' });
 
   const isPng = bytesMatch(raw, 0, [0x89, 0x50, 0x4e, 0x47]);
