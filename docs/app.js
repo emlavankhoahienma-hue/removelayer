@@ -1,6 +1,6 @@
-import { inspectBrowserFile, processBrowserFile, applyManualRemovalToBuffer } from './engine.js?v=12';
-import { TRANSLATIONS } from './i18n.js?v=12';
-import { buildZipBlob } from './zip.js?v=12';
+import { inspectBrowserFile, processBrowserFile, applyManualRemovalToBuffer } from './engine.js?v=13';
+import { TRANSLATIONS } from './i18n.js?v=13';
+import { buildZipBlob } from './zip.js?v=13';
 
 const isDesktop = () => Boolean(window.pywebview && window.pywebview.api);
 const webSessionId = 's_' + Math.random().toString(36).slice(2, 10);
@@ -55,7 +55,7 @@ function schedulePoolIdleCleanup() {
 }
 
 function createPoolWorker() {
-  const w = new Worker('./worker.js?v=12', { type: 'module' });
+  const w = new Worker('./worker.js?v=13', { type: 'module' });
   w.onmessage = (e) => {
     const data = e.data || {};
     const job = workerPending.get(data.id);
