@@ -1,4 +1,4 @@
-import { detectAndRemoveCornerMarkInPlace, removeCornerMarkAtPoint } from './corner_v8.js?v=13';
+import { detectAndRemoveCornerMarkInPlace, removeCornerMarkAtPoint } from './corner_v8.js?v=14';
 export { detectAndRemoveCornerMarkInPlace, removeCornerMarkAtPoint };
 
 /**
@@ -2391,17 +2391,17 @@ export async function processImageBuffer(raw, filename, mimeType, presetKey = 'd
   const finalAfter = passed ? best.after : before;
   const finalGate = passed ? best.gate : lastGate;
 
-  // Lightweight 128px output thumbnail for smooth before->after reveal on the card
+  // Sharp 640px preview thumbnail (~25-45KB JPEG) for card preview & 3D halftone reveal
   let afterThumbBytes = null;
   try {
     const outBmp = await createImageBitmap(new Blob([outBytes], { type: outMime }));
-    const sc = Math.min(1, 128 / Math.max(outBmp.width, outBmp.height));
+    const sc = Math.min(1, 640 / Math.max(outBmp.width, outBmp.height));
     const tw = Math.max(1, Math.round(outBmp.width * sc));
     const th = Math.max(1, Math.round(outBmp.height * sc));
     const tc = createWorkCanvas(tw, th);
     tc.getContext('2d').drawImage(outBmp, 0, 0, tw, th);
     outBmp.close();
-    afterThumbBytes = await canvasToUint8(tc, 'image/jpeg', 0.82);
+    afterThumbBytes = await canvasToUint8(tc, 'image/jpeg', 0.86);
   } catch { /* fallback to original thumb */ }
 
   emit(100, 'done');

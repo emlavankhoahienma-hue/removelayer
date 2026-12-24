@@ -2,7 +2,7 @@
  * Dedicated Web Worker for RemoveLayer (v11).
  * Streams real per-stage progress updates + zero-copy output buffers & cleaned thumbnails.
  */
-import { processImageBuffer, applyManualRemovalToBuffer } from './engine.js?v=13';
+import { processImageBuffer, applyManualRemovalToBuffer } from './engine.js?v=14';
 
 self.onmessage = async (e) => {
   const { id, type = 'process', buffer, filename, mimeType, presetKey, options, clickX, clickY } = e.data;

@@ -1,6 +1,7 @@
-import { inspectBrowserFile, processBrowserFile, applyManualRemovalToBuffer } from './engine.js?v=13';
-import { TRANSLATIONS } from './i18n.js?v=13';
-import { buildZipBlob } from './zip.js?v=13';
+import { inspectBrowserFile, processBrowserFile, applyManualRemovalToBuffer } from './engine.js?v=14';
+import { TRANSLATIONS } from './i18n.js?v=14';
+import { buildZipBlob } from './zip.js?v=14';
+import { playHalftone3DReveal } from './halftone3d.js?v=14';
 
 const isDesktop = () => Boolean(window.pywebview && window.pywebview.api);
 const webSessionId = 's_' + Math.random().toString(36).slice(2, 10);
@@ -55,7 +56,7 @@ function schedulePoolIdleCleanup() {
 }
 
 function createPoolWorker() {
-  const w = new Worker('./worker.js?v=13', { type: 'module' });
+  const w = new Worker('./worker.js?v=14', { type: 'module' });
   w.onmessage = (e) => {
     const data = e.data || {};
     const job = workerPending.get(data.id);
@@ -166,9 +167,23 @@ const state = {
   running: false,
   hasUnsavedDownloads: false,
   compareUrlsToRevoke: [],
+  activeReveals: new Map(),
   undoSnapshot: null,
   undoTimer: null,
 };
+
+function cancelReveal(key) {
+  const stop = state.activeReveals.get(key);
+  if (stop) {
+    stop();
+    state.activeReveals.delete(key);
+  }
+}
+
+function cancelAllReveals() {
+  for (const stop of state.activeReveals.values()) stop();
+  state.activeReveals.clear();
+}
 
 function t(key, ...args) {
   const dict = TRANSLATIONS[state.lang] || TRANSLATIONS.vi;
@@ -291,6 +306,7 @@ document.querySelectorAll('.faq-q').forEach(btn => {
 // Compare Modal (full-res preview URLs live ONLY while open -> zero memory leak)
 const compareModal = document.getElementById('compareModal');
 function closeCompareModal() {
+  cancelReveal('compare');
   compareModal.classList.remove('open');
   document.getElementById('compareBody').innerHTML = '';
   for (const u of state.compareUrlsToRevoke) URL.revokeObjectURL(u);
@@ -354,9 +370,18 @@ function openCompareModal(item) {
   let spotMode = false;
   let spotBusy = false;
 
+  cancelReveal('compare');
+  state.activeReveals.set('compare', playHalftone3DReveal(layer, afterImg, {
+    fit: 'contain',
+    tiltContainer: false,
+    durationMs: 740,
+    onComplete: () => state.activeReveals.delete('compare'),
+  }));
+
   if (spotBtn) {
     spotBtn.addEventListener('click', () => {
       if (spotBusy) return;
+      cancelReveal('compare');
       spotMode = !spotMode;
       stage.classList.toggle('spot-mode', spotMode);
       spotBtn.classList.toggle('btn-spot-active', spotMode);
@@ -365,6 +390,7 @@ function openCompareModal(item) {
   }
 
   const move = (clientX) => {
+    cancelReveal('compare');
     const rect = stage.getBoundingClientRect();
     const pct = Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100));
     layer.style.clipPath = `inset(0 0 0 ${pct}%)`;
@@ -398,6 +424,13 @@ function openCompareModal(item) {
           const nextUrl = URL.createObjectURL(res.outputBlob);
           state.compareUrlsToRevoke.push(nextUrl);
           afterImg.src = nextUrl;
+          cancelReveal('compare');
+          state.activeReveals.set('compare', playHalftone3DReveal(layer, afterImg, {
+            fit: 'contain',
+            tiltContainer: false,
+            durationMs: 620,
+            onComplete: () => state.activeReveals.delete('compare'),
+          }));
           if (spotHint) spotHint.textContent = t('manualSpotDone');
         }
       } catch (err) {
@@ -849,18 +882,22 @@ function buildItemCardHtml(it, idx) {
 
   const thumbClasses = ['thumb-frame'];
   if (it.working) thumbClasses.push('is-working');
-  if (it.justFinished && it.afterThumbUrl) thumbClasses.push('is-revealing');
+  const showResultStage = Boolean(rep && !it.working && (it.afterThumbUrl || it.afterServerUrl) && state.items.length <= 4);
+  if (it.justFinished && !showResultStage && it.afterThumbUrl) thumbClasses.push('is-revealing');
 
   let thumbInner = '';
-  if (it.justFinished && it.thumbUrl && it.afterThumbUrl) {
-    thumbInner = `
-      <img class="item-thumb" src="${it.thumbUrl}" alt="" />
-      <img class="item-thumb-after" src="${it.afterThumbUrl}" alt="" />`;
-  } else if (it.afterThumbUrl) {
+  if (it.afterThumbUrl) {
     thumbInner = `<img class="item-thumb" src="${it.afterThumbUrl}" alt="" />`;
   } else if (it.thumbUrl) {
     thumbInner = `<img class="item-thumb" src="${it.thumbUrl}" alt="" />`;
   }
+
+  const previewSrc = it.afterThumbUrl || it.afterServerUrl || '';
+  const resultStageHtml = showResultStage
+    ? `<button class="item-result-stage js-compare${it.justFinished ? ' is-ht3d-pending' : ''}" data-idx="${idx}" type="button" aria-label="${esc(t('btnCompare'))}">
+         <img class="item-result-img" src="${esc(previewSrc)}" alt="${esc(name)}" decoding="async" />
+       </button>`
+    : '';
 
   const cardClasses = ['item-card'];
   if (it.working) cardClasses.push('is-working');
@@ -902,6 +939,7 @@ function buildItemCardHtml(it, idx) {
         </div>
         ${primaryActions ? `<div class="item-actions">${primaryActions}</div>` : ''}
       </div>
+      ${resultStageHtml}
       ${metaToggle ? `<div class="item-sub-actions">${metaToggle}</div>` : ''}
       ${renderMetaDrawerHtml(it)}
     </div>`;
@@ -974,6 +1012,35 @@ function patchCardProgressDOM(idx, it) {
   if (line && it.stage) line.textContent = t('stageLabel', it.stage);
 }
 
+function triggerCardReveal(cardEl, it, idx) {
+  if (!cardEl || !it || !it.justFinished) return;
+  const key = `card_${idx}`;
+  cancelReveal(key);
+
+  const stageEl = cardEl.querySelector('.item-result-stage');
+  const stageImg = stageEl ? stageEl.querySelector('.item-result-img') : null;
+  if (stageEl && stageImg) {
+    stageEl.classList.remove('is-ht3d-pending');
+    state.activeReveals.set(key, playHalftone3DReveal(stageEl, stageImg, {
+      fit: 'contain',
+      durationMs: 1120,
+      onComplete: () => state.activeReveals.delete(key),
+    }));
+    return;
+  }
+
+  const thumbEl = cardEl.querySelector('.thumb-frame');
+  const thumbImg = thumbEl ? thumbEl.querySelector('.item-thumb') : null;
+  if (thumbEl && thumbImg) {
+    state.activeReveals.set(key, playHalftone3DReveal(thumbEl, thumbImg, {
+      fit: 'cover',
+      compact: true,
+      durationMs: 620,
+      onComplete: () => state.activeReveals.delete(key),
+    }));
+  }
+}
+
 function replaceCardInPlace(idx) {
   const it = state.items[idx];
   const oldEl = document.querySelector(`#itemList .item-card[data-idx="${idx}"]`);
@@ -981,11 +1048,13 @@ function replaceCardInPlace(idx) {
     renderWorkspace();
     return;
   }
+  cancelReveal(`card_${idx}`);
   const tpl = document.createElement('template');
   tpl.innerHTML = buildItemCardHtml(it, idx).trim();
   const nextEl = tpl.content.firstElementChild;
   oldEl.replaceWith(nextEl);
   bindCardEvents(nextEl);
+  triggerCardReveal(nextEl, it, idx);
 }
 
 function syncToolbarControls() {
@@ -1016,6 +1085,7 @@ function syncToolbarControls() {
 }
 
 function renderWorkspace() {
+  cancelAllReveals();
   const wrap = document.getElementById('workspaceWrap');
   const hasItems = state.items.length > 0;
   wrap.classList.toggle('visible', hasItems);
@@ -1026,9 +1096,13 @@ function renderWorkspace() {
   listEl.innerHTML = state.items.map((it, idx) => buildItemCardHtml(it, idx)).join('');
   bindCardEvents(listEl);
 
-  for (const it of state.items) {
-    if (it.justFinished) it.justFinished = false;
-  }
+  state.items.forEach((it, idx) => {
+    if (it.justFinished) {
+      const cardEl = listEl.querySelector(`.item-card[data-idx="${idx}"]`);
+      triggerCardReveal(cardEl, it, idx);
+      it.justFinished = false;
+    }
+  });
 }
 
 function setProgress(visible, text = '', pct = 0) {
@@ -1065,17 +1139,24 @@ window.onBatchDone = function (summary) {
   setProgress(false);
   state.lastBatchDir = summary.output_dir || '';
   for (const rep of summary.reports || []) {
-    const match = state.items.find(it => it.path === rep.input_path);
-    if (match) {
+    const matchIdx = state.items.findIndex(it => it.path === rep.input_path);
+    if (matchIdx >= 0) {
+      const match = state.items[matchIdx];
+      const alreadyDone = Boolean(match.report && !match.working);
       match.working = false;
       match.progress = 100;
       match.report = rep;
-      if (state.runtime === 'localhost' && rep.output_path) {
+      if (state.runtime === 'localhost' && rep.output_path && !match.afterServerUrl) {
         match.afterServerUrl = `/api/file?path=${encodeURIComponent(rep.output_path)}&t=${Date.now()}`;
+      }
+      if (!alreadyDone) {
+        match.justFinished = true;
+        replaceCardInPlace(matchIdx);
+        match.justFinished = false;
       }
     }
   }
-  renderWorkspace();
+  syncToolbarControls();
 };
 
 document.getElementById('runBtn').addEventListener('click', async () => {

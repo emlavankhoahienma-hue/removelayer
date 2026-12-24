@@ -5,15 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>RemoveLayer — Làm sạch ảnh trước khi chia sẻ</title>
   <meta name="description" content="Làm sạch metadata ẩn (EXIF, XMP, IPTC, C2PA), giữ nguyên ICC/DPI và tự kiểm định chất lượng ảnh trực tiếp trên thiết bị của bạn." />
-  <link rel="icon" type="image/png" href="./favicon.png?v=13" />
-  <link rel="stylesheet" href="./styles.css?v=13" />
+  <link rel="icon" type="image/png" href="./favicon.png?v=14" />
+  <link rel="stylesheet" href="./styles.css?v=14" />
 </head>
 <body>
   <header class="site-header">
     <div class="container header-inner">
       <div class="header-left">
         <a class="brand" href="#top">
-          <img class="brand-logo" src="./logo.png?v=13" alt="RemoveLayer" width="30" height="30" />
+          <img class="brand-logo" src="./logo.png?v=14" alt="RemoveLayer" width="30" height="30" />
           <span>RemoveLayer</span>
         </a>
         <nav class="nav-links" aria-label="Main navigation">
@@ -102,7 +102,7 @@
               </svg>
             </span>
             <span class="fact-title" data-i18n="fact2Title">Giữ màu &amp; độ nét</span>
-            <span class="fact-sub" data-i18n="fact2Sub">Bảo toàn ICC, DPI, nền trong suốt</span>
+            <span class="fact-sub" data-i18n="fact2Sub">Giữ nguyên màu, nét &amp; nền trong suốt</span>
           </div>
           <div class="fact-item">
             <span class="fact-icon" aria-hidden="true">
@@ -155,7 +155,7 @@
           <div id="itemList" class="item-list"></div>
 
           <div class="ws-footer-note" data-i18n="honestShort">
-            Chỉ báo cáo số liệu đo thực tế (metadata trên file đích &amp; chỉ số chất lượng ảnh). Không tuyên bố xác minh bộ dò watermark bên thứ ba.
+            Chỉ hiển thị kết quả đo thực tế trên ảnh xuất ra. Không cam kết vượt qua công cụ nhận diện bên thứ ba.
           </div>
         </div>
       </div>
@@ -165,23 +165,23 @@
       <div class="container">
         <div class="section-head">
           <h2 class="section-title" data-i18n="howTitle">Gọn nhẹ trong 3 bước</h2>
-          <p class="section-sub" data-i18n="howSub">Không cần đăng nhập, không tải ảnh lên mạng, tự kiểm tra lại trên chính file xuất ra.</p>
+          <p class="section-sub" data-i18n="howSub">Không cần đăng nhập, không tải ảnh lên mạng, xử lý ngay trên máy của bạn.</p>
         </div>
         <div class="steps-grid">
           <div class="step-card">
             <span class="step-badge" data-i18n="step1Tag">Bước 1</span>
             <h3 data-i18n="step1Title">Chọn ảnh hoặc cả thư mục</h3>
-            <p data-i18n="step1Desc">Kéo thả một hoặc nhiều ảnh. Công cụ đọc sẵn thông tin EXIF, XMP, IPTC, C2PA đang ẩn trong file để bạn xem trước nếu cần.</p>
+            <p data-i18n="step1Desc">Kéo thả một hoặc nhiều ảnh. Bạn có thể xem trước các thông tin ẩn đang có trong file nếu cần.</p>
           </div>
           <div class="step-card">
             <span class="step-badge" data-i18n="step2Tag">Bước 2</span>
-            <h3 data-i18n="step2Title">Tự điều chỉnh theo từng ảnh</h3>
-            <p data-i18n="step2Desc">Chuẩn hóa hướng ảnh, điều chỉnh tín hiệu pixel thích ứng theo vùng phẳng và chi tiết riêng của ảnh, đồng thời lọc sạch metadata sau khi xuất.</p>
+            <h3 data-i18n="step2Title">Tự động làm sạch ảnh</h3>
+            <p data-i18n="step2Desc">Tự động xóa watermark góc, lọc sạch thông tin ẩn và giữ nguyên hướng ảnh, màu sắc lẫn kích thước gốc.</p>
           </div>
           <div class="step-card">
             <span class="step-badge" data-i18n="step3Tag">Bước 3</span>
-            <h3 data-i18n="step3Title">Kiểm định tự động &amp; tải về</h3>
-            <p data-i18n="step3Desc">Ảnh phải đạt ngưỡng độ nét và sai lệch màu (đo riêng cả vùng trời/nền trơn) mới được xuất. Nếu không đạt, công cụ giữ nguyên bản gốc.</p>
+            <h3 data-i18n="step3Title">Kiểm tra lại &amp; tải về</h3>
+            <p data-i18n="step3Desc">Ảnh được kiểm tra lại độ nét và màu sắc trước khi xuất. Nếu không đạt, công cụ giữ nguyên bản gốc.</p>
           </div>
         </div>
       </div>
@@ -298,6 +298,6 @@
     </div>
   </div>
 
-  <script type="module" src="./app.js?v=13"></script>
+  <script type="module" src="./app.js?v=14"></script>
 </body>
 </html>

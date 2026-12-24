@@ -72,9 +72,14 @@ def create_server(
         "/styles.css": ("styles.css", "text/css; charset=utf-8"),
         "/app.js": ("app.js", "application/javascript; charset=utf-8"),
         "/engine.js": ("engine.js", "application/javascript; charset=utf-8"),
+        "/corner_v8.js": ("corner_v8.js", "application/javascript; charset=utf-8"),
+        "/starnet_model.js": ("starnet_model.js", "application/javascript; charset=utf-8"),
+        "/halftone3d.js": ("halftone3d.js", "application/javascript; charset=utf-8"),
         "/worker.js": ("worker.js", "application/javascript; charset=utf-8"),
         "/zip.js": ("zip.js", "application/javascript; charset=utf-8"),
         "/i18n.js": ("i18n.js", "application/javascript; charset=utf-8"),
+        "/logo.png": ("logo.png", "image/png"),
+        "/favicon.png": ("favicon.png", "image/png"),
     }
 
     class Handler(BaseHTTPRequestHandler):
