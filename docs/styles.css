@@ -711,10 +711,17 @@ body {
   animation: afterReveal 440ms var(--ease) both;
 }
 
-/* Output Result Preview Stage + True 3D Halftone Reveal Canvas */
+/* Output Result Preview Stage + True 3D Halftone Reveal Canvas (snug aspect-matched rounded card) */
 .item-result-wrap {
-  position: relative;
   margin-top: 14px;
+  display: flex;
+  justify-content: center;
+}
+
+.item-result-frame {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
 }
 
 .item-result-stage {
@@ -722,15 +729,27 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 100%;
+  height: 340px;
+  max-width: 100%;
+  width: auto;
   padding: 0;
-  height: 336px;
-  border-radius: 12px;
+  border-radius: 16px;
   border: 1px solid var(--border);
   background: var(--surface-muted);
   overflow: hidden;
   cursor: pointer;
-  transition: border-color 180ms var(--ease);
+  transition: border-color 180ms var(--ease), background 320ms var(--ease);
+}
+
+.item-result-stage.is-loading-ht3d,
+.item-result-stage.is-ht3d-pending,
+.item-result-stage.ht3d-revealing {
+  background: #121316;
+  border-color: rgba(15, 17, 21, 0.14);
+}
+
+.item-result-stage.is-loading-ht3d {
+  cursor: default;
 }
 
 .ht3d-replay-btn {
@@ -1548,7 +1567,11 @@ td.mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-s
   .item-main { flex-wrap: wrap; }
   .item-actions { width: 100%; justify-content: flex-start; padding-left: 76px; }
   .item-sub-actions { padding-left: 0; }
-  .item-result-stage { height: 256px; }
+  .item-result-stage {
+    height: auto;
+    width: 100%;
+    max-height: 290px;
+  }
   .item-name { max-width: 210px; }
   .table-scroll { display: none; }
   .meta-cards { display: flex; }

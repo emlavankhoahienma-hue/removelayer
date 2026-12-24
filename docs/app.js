@@ -1,7 +1,7 @@
-import { inspectBrowserFile, processBrowserFile, applyManualRemovalToBuffer } from './engine.js?v=15';
-import { TRANSLATIONS } from './i18n.js?v=15';
-import { buildZipBlob } from './zip.js?v=15';
-import { playHalftone3DReveal } from './halftone3d.js?v=15';
+import { inspectBrowserFile, processBrowserFile, applyManualRemovalToBuffer } from './engine.js?v=16';
+import { TRANSLATIONS } from './i18n.js?v=16';
+import { buildZipBlob } from './zip.js?v=16';
+import { playHalftone3DLoading, playHalftone3DReveal } from './halftone3d.js?v=16';
 
 const isDesktop = () => Boolean(window.pywebview && window.pywebview.api);
 const webSessionId = 's_' + Math.random().toString(36).slice(2, 10);
@@ -56,7 +56,7 @@ function schedulePoolIdleCleanup() {
 }
 
 function createPoolWorker() {
-  const w = new Worker('./worker.js?v=15', { type: 'module' });
+  const w = new Worker('./worker.js?v=16', { type: 'module' });
   w.onmessage = (e) => {
     const data = e.data || {};
     const job = workerPending.get(data.id);
@@ -882,7 +882,9 @@ function buildItemCardHtml(it, idx) {
 
   const thumbClasses = ['thumb-frame'];
   if (it.working) thumbClasses.push('is-working');
-  const showResultStage = Boolean(rep && !it.working && (it.afterThumbUrl || it.afterServerUrl) && state.items.length <= 4);
+  const allowLargeStage = state.items.length <= 4;
+  const showLoadingStage = Boolean(it.working && allowLargeStage);
+  const showResultStage = Boolean(rep && !it.working && (it.afterThumbUrl || it.afterServerUrl) && allowLargeStage);
   if (it.justFinished && !showResultStage && it.afterThumbUrl) thumbClasses.push('is-revealing');
 
   let thumbInner = '';
@@ -893,19 +895,32 @@ function buildItemCardHtml(it, idx) {
   }
 
   const previewSrc = it.afterThumbUrl || it.afterServerUrl || '';
-  const resultStageHtml = showResultStage
-    ? `<div class="item-result-wrap">
-         <button class="item-result-stage js-compare${it.justFinished ? ' is-ht3d-pending' : ''}" data-idx="${idx}" type="button" aria-label="${esc(t('btnCompare'))}">
-           <img class="item-result-img" src="${esc(previewSrc)}" alt="${esc(name)}" decoding="async" />
-         </button>
-         <button class="ht3d-replay-btn js-replay-ht3d" data-idx="${idx}" type="button" title="${esc(t('btnReplay3d'))}" aria-label="${esc(t('btnReplay3d'))}">
-           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-             <polyline points="1 4 1 10 7 10"></polyline>
-             <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
-           </svg>
-         </button>
-       </div>`
-    : '';
+  const aspectVal = (ins && ins.width && ins.height)
+    ? Math.max(0.55, Math.min(2.2, ins.width / ins.height)).toFixed(4)
+    : '1.3333';
+  const stageStyle = `style="aspect-ratio:${aspectVal}"`;
+  let resultStageHtml = '';
+  if (showLoadingStage) {
+    resultStageHtml = `
+      <div class="item-result-wrap">
+        <div class="item-result-stage is-loading-ht3d" ${stageStyle} aria-hidden="true"></div>
+      </div>`;
+  } else if (showResultStage) {
+    resultStageHtml = `
+      <div class="item-result-wrap">
+        <div class="item-result-frame">
+          <button class="item-result-stage js-compare${it.justFinished ? ' is-ht3d-pending' : ''}" ${stageStyle} data-idx="${idx}" type="button" aria-label="${esc(t('btnCompare'))}">
+            <img class="item-result-img" src="${esc(previewSrc)}" alt="${esc(name)}" decoding="async" />
+          </button>
+          <button class="ht3d-replay-btn js-replay-ht3d" data-idx="${idx}" type="button" title="${esc(t('btnReplay3d'))}" aria-label="${esc(t('btnReplay3d'))}">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="1 4 1 10 7 10"></polyline>
+              <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
+            </svg>
+          </button>
+        </div>
+      </div>`;
+  }
 
   const cardClasses = ['item-card'];
   if (it.working) cardClasses.push('is-working');
@@ -1028,6 +1043,15 @@ function patchCardProgressDOM(idx, it) {
   if (line && it.stage) line.textContent = t('stageLabel', it.stage);
 }
 
+function startCardLoadingEffect(cardEl, it, idx) {
+  if (!cardEl || !it || !it.working) return;
+  const loadStage = cardEl.querySelector('.item-result-stage.is-loading-ht3d');
+  if (!loadStage) return;
+  const key = `card_${idx}`;
+  cancelReveal(key);
+  state.activeReveals.set(key, playHalftone3DLoading(loadStage));
+}
+
 function triggerCardReveal(cardEl, it, idx, force = false) {
   if (!cardEl || !it || (!it.justFinished && !force)) return;
   const key = `card_${idx}`;
@@ -1045,7 +1069,7 @@ function triggerCardReveal(cardEl, it, idx, force = false) {
     stageEl.classList.remove('is-ht3d-pending');
     state.activeReveals.set(key, playHalftone3DReveal(stageEl, stageImg, {
       fit: 'contain',
-      durationMs: 1850,
+      durationMs: 1450,
       onComplete: () => state.activeReveals.delete(key),
     }));
     return;
@@ -1057,7 +1081,7 @@ function triggerCardReveal(cardEl, it, idx, force = false) {
     state.activeReveals.set(key, playHalftone3DReveal(thumbEl, thumbImg, {
       fit: 'cover',
       compact: true,
-      durationMs: 950,
+      durationMs: 900,
       onComplete: () => state.activeReveals.delete(key),
     }));
   }
@@ -1076,7 +1100,8 @@ function replaceCardInPlace(idx) {
   const nextEl = tpl.content.firstElementChild;
   oldEl.replaceWith(nextEl);
   bindCardEvents(nextEl);
-  triggerCardReveal(nextEl, it, idx);
+  if (it.working) startCardLoadingEffect(nextEl, it, idx);
+  else triggerCardReveal(nextEl, it, idx);
 }
 
 function syncToolbarControls() {
@@ -1119,8 +1144,10 @@ function renderWorkspace() {
   bindCardEvents(listEl);
 
   state.items.forEach((it, idx) => {
-    if (it.justFinished) {
-      const cardEl = listEl.querySelector(`.item-card[data-idx="${idx}"]`);
+    const cardEl = listEl.querySelector(`.item-card[data-idx="${idx}"]`);
+    if (it.working) {
+      startCardLoadingEffect(cardEl, it, idx);
+    } else if (it.justFinished) {
       triggerCardReveal(cardEl, it, idx);
       it.justFinished = false;
     }
