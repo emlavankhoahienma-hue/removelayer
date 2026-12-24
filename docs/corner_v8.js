@@ -3,7 +3,7 @@
  * 1:1 browser port of image_prep/corner_mark_cleaner.py (100% offline, zero external deps).
  */
 
-import { verifyCandidateStarNetJS } from './starnet_model.js?v=14';
+import { verifyCandidateStarNetJS } from './starnet_model.js?v=15';
 
 const WM_WHITE = 252.2;
 const MAX_ALPHA_CLAMP = 0.93;

@@ -1,4 +1,4 @@
-import { detectAndRemoveCornerMarkInPlace, removeCornerMarkAtPoint } from './corner_v8.js?v=14';
+import { detectAndRemoveCornerMarkInPlace, removeCornerMarkAtPoint } from './corner_v8.js?v=15';
 export { detectAndRemoveCornerMarkInPlace, removeCornerMarkAtPoint };
 
 /**

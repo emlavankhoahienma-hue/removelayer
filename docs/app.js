@@ -1,7 +1,7 @@
-import { inspectBrowserFile, processBrowserFile, applyManualRemovalToBuffer } from './engine.js?v=14';
-import { TRANSLATIONS } from './i18n.js?v=14';
-import { buildZipBlob } from './zip.js?v=14';
-import { playHalftone3DReveal } from './halftone3d.js?v=14';
+import { inspectBrowserFile, processBrowserFile, applyManualRemovalToBuffer } from './engine.js?v=15';
+import { TRANSLATIONS } from './i18n.js?v=15';
+import { buildZipBlob } from './zip.js?v=15';
+import { playHalftone3DReveal } from './halftone3d.js?v=15';
 
 const isDesktop = () => Boolean(window.pywebview && window.pywebview.api);
 const webSessionId = 's_' + Math.random().toString(36).slice(2, 10);
@@ -56,7 +56,7 @@ function schedulePoolIdleCleanup() {
 }
 
 function createPoolWorker() {
-  const w = new Worker('./worker.js?v=14', { type: 'module' });
+  const w = new Worker('./worker.js?v=15', { type: 'module' });
   w.onmessage = (e) => {
     const data = e.data || {};
     const job = workerPending.get(data.id);
@@ -373,8 +373,8 @@ function openCompareModal(item) {
   cancelReveal('compare');
   state.activeReveals.set('compare', playHalftone3DReveal(layer, afterImg, {
     fit: 'contain',
-    tiltContainer: false,
-    durationMs: 740,
+    tiltCamera: false,
+    durationMs: 1200,
     onComplete: () => state.activeReveals.delete('compare'),
   }));
 
@@ -427,8 +427,8 @@ function openCompareModal(item) {
           cancelReveal('compare');
           state.activeReveals.set('compare', playHalftone3DReveal(layer, afterImg, {
             fit: 'contain',
-            tiltContainer: false,
-            durationMs: 620,
+            tiltCamera: false,
+            durationMs: 900,
             onComplete: () => state.activeReveals.delete('compare'),
           }));
           if (spotHint) spotHint.textContent = t('manualSpotDone');
@@ -894,9 +894,17 @@ function buildItemCardHtml(it, idx) {
 
   const previewSrc = it.afterThumbUrl || it.afterServerUrl || '';
   const resultStageHtml = showResultStage
-    ? `<button class="item-result-stage js-compare${it.justFinished ? ' is-ht3d-pending' : ''}" data-idx="${idx}" type="button" aria-label="${esc(t('btnCompare'))}">
-         <img class="item-result-img" src="${esc(previewSrc)}" alt="${esc(name)}" decoding="async" />
-       </button>`
+    ? `<div class="item-result-wrap">
+         <button class="item-result-stage js-compare${it.justFinished ? ' is-ht3d-pending' : ''}" data-idx="${idx}" type="button" aria-label="${esc(t('btnCompare'))}">
+           <img class="item-result-img" src="${esc(previewSrc)}" alt="${esc(name)}" decoding="async" />
+         </button>
+         <button class="ht3d-replay-btn js-replay-ht3d" data-idx="${idx}" type="button" title="${esc(t('btnReplay3d'))}" aria-label="${esc(t('btnReplay3d'))}">
+           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+             <polyline points="1 4 1 10 7 10"></polyline>
+             <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
+           </svg>
+         </button>
+       </div>`
     : '';
 
   const cardClasses = ['item-card'];
@@ -948,6 +956,13 @@ function buildItemCardHtml(it, idx) {
 function bindCardEvents(rootEl) {
   rootEl.querySelectorAll('.js-dl-one').forEach(b => b.addEventListener('click', () => downloadItemOutput(state.items[Number(b.dataset.idx)])));
   rootEl.querySelectorAll('.js-compare').forEach(b => b.addEventListener('click', () => openCompareModal(state.items[Number(b.dataset.idx)])));
+  rootEl.querySelectorAll('.js-replay-ht3d').forEach(b => b.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const idx = Number(b.dataset.idx);
+    const it = state.items[idx];
+    const cardEl = document.querySelector(`#itemList .item-card[data-idx="${idx}"]`);
+    if (it && cardEl) triggerCardReveal(cardEl, it, idx, true);
+  }));
   rootEl.querySelectorAll('.js-toggle-meta').forEach(b => b.addEventListener('click', () => {
     const idx = Number(b.dataset.idx);
     const it = state.items[idx];
@@ -982,9 +997,10 @@ function bindCardEvents(rootEl) {
         }
       );
       it.outputBlob = outputBlob;
-      if (afterThumbBlob) {
+      const retryPreviewBlob = afterThumbBlob || outputBlob;
+      if (retryPreviewBlob) {
         if (it.afterThumbUrl) URL.revokeObjectURL(it.afterThumbUrl);
-        it.afterThumbUrl = URL.createObjectURL(afterThumbBlob);
+        it.afterThumbUrl = URL.createObjectURL(retryPreviewBlob);
       }
       it.report = report;
       it.error = null;
@@ -1012,18 +1028,24 @@ function patchCardProgressDOM(idx, it) {
   if (line && it.stage) line.textContent = t('stageLabel', it.stage);
 }
 
-function triggerCardReveal(cardEl, it, idx) {
-  if (!cardEl || !it || !it.justFinished) return;
+function triggerCardReveal(cardEl, it, idx, force = false) {
+  if (!cardEl || !it || (!it.justFinished && !force)) return;
   const key = `card_${idx}`;
   cancelReveal(key);
 
   const stageEl = cardEl.querySelector('.item-result-stage');
   const stageImg = stageEl ? stageEl.querySelector('.item-result-img') : null;
   if (stageEl && stageImg) {
+    if (!force && idx === 0) {
+      const r = stageEl.getBoundingClientRect();
+      if (r.bottom > window.innerHeight || r.top < 72) {
+        stageEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }
     stageEl.classList.remove('is-ht3d-pending');
     state.activeReveals.set(key, playHalftone3DReveal(stageEl, stageImg, {
       fit: 'contain',
-      durationMs: 1120,
+      durationMs: 1850,
       onComplete: () => state.activeReveals.delete(key),
     }));
     return;
@@ -1035,7 +1057,7 @@ function triggerCardReveal(cardEl, it, idx) {
     state.activeReveals.set(key, playHalftone3DReveal(thumbEl, thumbImg, {
       fit: 'cover',
       compact: true,
-      durationMs: 620,
+      durationMs: 950,
       onComplete: () => state.activeReveals.delete(key),
     }));
   }
@@ -1279,9 +1301,10 @@ document.getElementById('runBtn').addEventListener('click', async () => {
           }
         );
         it.outputBlob = outputBlob;
-        if (afterThumbBlob) {
+        const previewBlob = afterThumbBlob || outputBlob;
+        if (previewBlob) {
           if (it.afterThumbUrl) URL.revokeObjectURL(it.afterThumbUrl);
-          it.afterThumbUrl = URL.createObjectURL(afterThumbBlob);
+          it.afterThumbUrl = URL.createObjectURL(previewBlob);
         }
         it.report = report;
         it.justFinished = true;

@@ -711,24 +711,52 @@ body {
   animation: afterReveal 440ms var(--ease) both;
 }
 
-/* Output Result Preview Stage + 3D Halftone Reveal Canvas */
+/* Output Result Preview Stage + True 3D Halftone Reveal Canvas */
+.item-result-wrap {
+  position: relative;
+  margin-top: 14px;
+}
+
 .item-result-stage {
   position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
   width: 100%;
-  margin-top: 14px;
   padding: 0;
-  height: 276px;
+  height: 336px;
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--surface-muted);
   overflow: hidden;
   cursor: pointer;
-  transform-origin: center center;
-  will-change: transform;
   transition: border-color 180ms var(--ease);
+}
+
+.ht3d-replay-btn {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 4;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 150ms var(--ease), transform 140ms var(--ease);
+}
+
+.ht3d-replay-btn:hover {
+  background: #ffffff;
+}
+
+.ht3d-replay-btn:active {
+  transform: scale(0.94);
 }
 
 .item-result-stage:hover {
@@ -1520,7 +1548,7 @@ td.mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-s
   .item-main { flex-wrap: wrap; }
   .item-actions { width: 100%; justify-content: flex-start; padding-left: 76px; }
   .item-sub-actions { padding-left: 0; }
-  .item-result-stage { height: 214px; }
+  .item-result-stage { height: 256px; }
   .item-name { max-width: 210px; }
   .table-scroll { display: none; }
   .meta-cards { display: flex; }
