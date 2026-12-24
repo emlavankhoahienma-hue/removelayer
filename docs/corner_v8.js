@@ -3,7 +3,7 @@
  * 1:1 browser port of image_prep/corner_mark_cleaner.py (100% offline, zero external deps).
  */
 
-import { verifyCandidateStarNetJS } from './starnet_model.js?v=18';
+import { verifyCandidateStarNetJS } from './starnet_model.js?v=19';
 
 const WM_WHITE = 252.2;
 const MAX_ALPHA_CLAMP = 0.93;
@@ -11,6 +11,10 @@ const MAX_AUTO_OPACITY = 0.925;
 
 const PREMULT_48_B64 =
   'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAABDQwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABNNTRQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACxNTSsAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAENNTUgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE01NTU0UAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAME1NTU06AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKTU1NTU1NCgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwTU1NTU1NMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApNTU1NTU1NTRQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAENNTU1NTU1NTToAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJk1NTU1NTU1NTU0iAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKTU1NTU1NTU1NTU1IDgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApDTU1NTU1NTU1NTU1NQwUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD5NTU1NTU1NTU1NTU1NTToAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAME1NTU1NTU1NTU1NTU1NTU0wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwTU1NTU1NTU1NTU1NTU1NTU1NMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABTpNTU1NTU1NTU1NTU1NTU1NTU1NTT4KAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPQ01NTU1NTU1NTU1NTU1NTU1NTU1NTU1DCgAAAAAAAAAAAAAAAAAAAAAAAAAAACJITU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTScAAAAAAAAAAAAAAAAAAAAAAAAUOk1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1DCgAAAAAAAAAAAAAAAAAACjBNTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTTAKAAAAAAAAAAAAABQ6TU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NMBQAAAAAABQrSE1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1DKxQAQ01NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1DRE1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1EABMrRE1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1JKxMAAAAAABMwTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NOhMAAAAAAAAAAAAACjBNTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTTAKAAAAAAAAAAAAAAAAAAAKRE1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU06EwAAAAAAAAAAAAAAAAAAAAAAACZNTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NSSEAAAAAAAAAAAAAAAAAAAAAAAAAAAAKRE1NTU1NTU1NTU1NTU1NTU1NTU1NTU1EDwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACj9NTU1NTU1NTU1NTU1NTU1NTU1NTToFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwTU1NTU1NTU1NTU1NTU1NTU1NMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAME1NTU1NTU1NTU1NTU1NTU0wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADpNTU1NTU1NTU1NTU1NTT8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVETU1NTU1NTU1NTU1NRAoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPSU1NTU1NTU1NTU1NCgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIk1NTU1NTU1NTU0nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADpNTU1NTU1NTUQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABNNTU1NTU1NTQoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwTU1NTU1NMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKTU1NTU1NCgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOk1NTU0wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE01NTU0UAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAElNTUQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACxNTSsAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABNNTRQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABERAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+
+// D4-symmetric native 96x96 unit alpha octant (1176 bytes, synchronous decode)
+const UNIT_96_OCT_B64 =
+  'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAG3qAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAX//8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWf//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAnv//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADl//8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACS////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOP///8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD7/////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALP/////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAd//////8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAi///////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAS8fz/////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHz///z8//8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/n////////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIv/////////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAe+f////////8AAAAAAAAAAAAAAAAAAAAAAAAAAAAApP/8/P//////AAAAAAAAAAAAAAAAAAAAAAAAAABK//z8/P//////AAAAAAAAAAAAAAAAAAAAAAAACt7///////////8AAAAAAAAAAAAAAAAAAAAAAIr/////////////AAAAAAAAAAAAAAAAAAAAOP//////////////AAAAAAAAAAAAAAAAABve//////////////8AAAAAAAAAAAAAAACn////////////////AAAAAAAAAAAAAHz/////////////////AAAAAAAAAABC//////////////////8AAAAAAAAg8v//////////////////AAAAACDh////////////////////AAAg3v////////////////////8P2////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////P/8/Pz7/Pz7';
 
 function decodeB64Bytes(b64) {
   if (typeof Buffer !== 'undefined') {
@@ -46,43 +50,97 @@ const UNIT_48 = (() => {
   return out;
 })();
 
-const SDF_48 = (() => {
-  const N = 48;
-  const inside = new Uint8Array(N * N);
-  const inX = [], inY = [], outX = [], outY = [];
-  for (let y = 0; y < N; y++) {
-    for (let x = 0; x < N; x++) {
-      const i = y * N + x;
-      if (UNIT_48[i] >= 0.5) { inside[i] = 1; inX.push(x); inY.push(y); }
-      else { outX.push(x); outY.push(y); }
+const UNIT_96 = (() => {
+  const oct = decodeB64Bytes(UNIT_96_OCT_B64);
+  const q48 = new Float32Array(48 * 48);
+  let idx = 0;
+  for (let y = 0; y < 48; y++) {
+    for (let x = y; x < 48; x++) {
+      const v = oct[idx++] / 255.0;
+      q48[y * 48 + x] = v;
+      q48[x * 48 + y] = v;
     }
   }
-  const sdf = new Float32Array(N * N);
-  for (let y = 0; y < N; y++) {
-    for (let x = 0; x < N; x++) {
-      const i = y * N + x;
-      const c = UNIT_48[i];
-      if (c > 0.01 && c < 0.99) {
-        sdf[i] = c - 0.5;
-      } else if (inside[i]) {
-        let m2 = 1e9;
-        for (let k = 0; k < outX.length; k++) {
-          const dx = x - outX[k], dy = y - outY[k], d2 = dx * dx + dy * dy;
-          if (d2 < m2) m2 = d2;
-        }
-        sdf[i] = Math.sqrt(m2) - 0.5;
-      } else {
-        let m2 = 1e9;
-        for (let k = 0; k < inX.length; k++) {
-          const dx = x - inX[k], dy = y - inY[k], d2 = dx * dx + dy * dy;
-          if (d2 < m2) m2 = d2;
-        }
-        sdf[i] = -(Math.sqrt(m2) - 0.5);
-      }
+  const out = new Float32Array(96 * 96);
+  for (let y = 0; y < 48; y++) {
+    for (let x = 0; x < 48; x++) {
+      const v = q48[y * 48 + x];
+      out[y * 96 + x] = v;
+      out[y * 96 + (95 - x)] = v;
+      out[(95 - y) * 96 + x] = v;
+      out[(95 - y) * 96 + (95 - x)] = v;
     }
+  }
+  return out;
+})();
+
+function edt1dSq(f, n, out) {
+  const v = new Int32Array(n);
+  const z = new Float32Array(n + 1);
+  let k = 0;
+  v[0] = 0;
+  z[0] = -1e20;
+  z[1] = 1e20;
+  for (let q = 1; q < n; q++) {
+    const fq = f[q];
+    let s;
+    while (true) {
+      const vk = v[k];
+      s = ((fq + q * q) - (f[vk] + vk * vk)) / (2.0 * (q - vk));
+      if (s <= z[k]) k--;
+      else break;
+    }
+    k++;
+    v[k] = q;
+    z[k] = s;
+    z[k + 1] = 1e20;
+  }
+  k = 0;
+  for (let q = 0; q < n; q++) {
+    while (z[k + 1] < q) k++;
+    const d = q - v[k];
+    out[q] = d * d + f[v[k]];
+  }
+}
+
+function buildSdfFromUnit(unitMask, N) {
+  const inside = new Uint8Array(N * N);
+  for (let i = 0; i < N * N; i++) if (unitMask[i] >= 0.5) inside[i] = 1;
+  const edt2d = (targetVal) => {
+    const g = new Float32Array(N * N);
+    for (let i = 0; i < N * N; i++) g[i] = inside[i] === targetVal ? 0.0 : 1e12;
+    const colIn = new Float32Array(N), colOut = new Float32Array(N);
+    for (let x = 0; x < N; x++) {
+      for (let y = 0; y < N; y++) colIn[y] = g[y * N + x];
+      edt1dSq(colIn, N, colOut);
+      for (let y = 0; y < N; y++) g[y * N + x] = colOut[y];
+    }
+    const rowIn = new Float32Array(N), rowOut = new Float32Array(N);
+    for (let y = 0; y < N; y++) {
+      const base = y * N;
+      for (let x = 0; x < N; x++) rowIn[x] = g[base + x];
+      edt1dSq(rowIn, N, rowOut);
+      for (let x = 0; x < N; x++) g[base + x] = Math.sqrt(rowOut[x]);
+    }
+    return g;
+  };
+  const dIn = edt2d(0);
+  const dOut = edt2d(1);
+  const sdf = new Float32Array(N * N);
+  for (let i = 0; i < N * N; i++) {
+    const c = unitMask[i];
+    if (c > 0.01 && c < 0.99) sdf[i] = c - 0.5;
+    else sdf[i] = inside[i] ? (dIn[i] - 0.5) : -(dOut[i] - 0.5);
   }
   return sdf;
-})();
+}
+
+const SDF_48 = buildSdfFromUnit(UNIT_48, 48);
+let _sdf96Cache = null;
+function getSdf96() {
+  if (!_sdf96Cache) _sdf96Cache = buildSdfFromUnit(UNIT_96, 96);
+  return _sdf96Cache;
+}
 
 const templateCache = new Map();
 
@@ -154,8 +212,9 @@ function sepGaussianBlur2d(arr, w, h, sigma, edgeClamp = false) {
   return out;
 }
 
-function renderUnitSdf(outSize, starSize, dx = 0, dy = 0, blurSigma = 0, pad = 0, edgeWidth = 1.0) {
+function renderUnitSdf(outSize, starSize, dx = 0, dy = 0, blurSigma = 0, pad = 0, edgeWidth = 1.0, shapeId = 0) {
   if (
+    shapeId === 0 &&
     Math.abs(starSize - 48) < 0.015 &&
     Math.abs(dx) < 0.015 &&
     Math.abs(dy) < 0.015 &&
@@ -173,16 +232,38 @@ function renderUnitSdf(outSize, starSize, dx = 0, dy = 0, blurSigma = 0, pad = 0
     return out;
   }
 
+  if (
+    shapeId === 1 &&
+    Math.abs(starSize - 96) < 0.015 &&
+    Math.abs(dx) < 0.015 &&
+    Math.abs(dy) < 0.015 &&
+    blurSigma < 0.04 &&
+    Math.abs(edgeWidth - 1.0) < 0.02 &&
+    outSize === 96 + 2 * pad
+  ) {
+    if (pad === 0) return new Float32Array(UNIT_96);
+    const out = new Float32Array(outSize * outSize);
+    for (let y = 0; y < 96; y++) {
+      const dstRow = (y + pad) * outSize + pad;
+      const srcRow = y * 96;
+      for (let x = 0; x < 96; x++) out[dstRow + x] = UNIT_96[srcRow + x];
+    }
+    return out;
+  }
+
+  const refSz = shapeId === 1 ? 96 : 48;
+  const refLim = refSz - 1;
+  const sdfRef = shapeId === 1 ? getSdf96() : SDF_48;
   const out = new Float32Array(outSize * outSize);
-  const scale = 48.0 / starSize;
-  const invScale = starSize / 48.0;
+  const scale = refSz / starSize;
+  const invScale = starSize / refSz;
   const ew = Math.max(0.85, edgeWidth);
   const sampleSdf = (ix, iy) => {
-    const cx = ix < 0 ? 0 : (ix > 47 ? 47 : ix);
-    const cy = iy < 0 ? 0 : (iy > 47 ? 47 : iy);
-    const val = SDF_48[cy * 48 + cx];
-    const ox = ix < 0 ? -ix : (ix > 47 ? ix - 47 : 0);
-    const oy = iy < 0 ? -iy : (iy > 47 ? iy - 47 : 0);
+    const cx = ix < 0 ? 0 : (ix > refLim ? refLim : ix);
+    const cy = iy < 0 ? 0 : (iy > refLim ? refLim : iy);
+    const val = sdfRef[cy * refSz + cx];
+    const ox = ix < 0 ? -ix : (ix > refLim ? ix - refLim : 0);
+    const oy = iy < 0 ? -iy : (iy > refLim ? iy - refLim : 0);
     return (ox === 0 && oy === 0) ? val : (val - Math.hypot(ox, oy));
   };
 
@@ -384,7 +465,7 @@ function erodeMask(mask, sz, iters = 2) {
 }
 
 function hpRmsPlane(plane, mask, sz) {
-  let cnt = 0, sum2 = 0;
+  const absVals = [];
   for (let y = 0; y < sz; y++) {
     const ym = y > 0 ? y - 1 : 0, yp = y + 1 < sz ? y + 1 : sz - 1;
     const r0 = ym * sz, r1 = y * sz, r2 = yp * sz;
@@ -397,12 +478,18 @@ function hpRmsPlane(plane, mask, sz) {
         plane[r1 + xm] + plane[r1 + x] + plane[r1 + xp] +
         plane[r2 + xm] + plane[r2 + x] + plane[r2 + xp]
       ) / 9.0;
-      const hp = plane[i] - lp;
-      sum2 += hp * hp;
-      cnt++;
+      absVals.push(Math.abs(plane[i] - lp));
     }
   }
-  return cnt >= 20 ? Math.sqrt(sum2 / cnt) : 0.0;
+  if (absVals.length < 20) return 0.0;
+  const med = medianOf(absVals.slice());
+  const cap = Math.max(4.0, 2.8 * med);
+  let sum2 = 0;
+  for (let i = 0; i < absVals.length; i++) {
+    const v = absVals[i] > cap ? cap : absVals[i];
+    sum2 += v * v;
+  }
+  return Math.sqrt(sum2 / absVals.length);
 }
 
 function getCandidateLayouts(w, h) {
@@ -573,7 +660,7 @@ function downsample2xRgbPlanes(chs, w, h) {
   return { chs: out, w: w2, h: h2 };
 }
 
-function buildRgbPyrLevel(chs, w, h) {
+function buildRgbPyrLevel(chs, w, h, huberCap = 28.0) {
   const pw = w + 4, ph = h + 4;
   const gx = [], gy = [], g2 = [];
   const tmp = new Float32Array(pw * ph);
@@ -589,10 +676,153 @@ function buildRgbPyrLevel(chs, w, h) {
     }
     const g = sobelXY(tmp, pw, ph);
     const gg = new Float32Array(pw * ph);
-    for (let i = 0; i < gg.length; i++) gg[i] = g.gx[i] * g.gx[i] + g.gy[i] * g.gy[i];
+    if (huberCap > 0) {
+      for (let i = 0; i < gg.length; i++) {
+        let x = g.gx[i], y = g.gy[i];
+        const m = Math.hypot(x, y) + 1e-6;
+        if (m > huberCap) {
+          const sc = huberCap / m;
+          x *= sc; y *= sc;
+          g.gx[i] = x; g.gy[i] = y;
+        }
+        gg[i] = x * x + y * y;
+      }
+    } else {
+      for (let i = 0; i < gg.length; i++) gg[i] = g.gx[i] * g.gx[i] + g.gy[i] * g.gy[i];
+    }
     gx.push(g.gx); gy.push(g.gy); g2.push(gg);
   }
   return { gx, gy, g2, w: pw, h: ph, origW: w, origH: h };
+}
+
+function scanBrCornerMultiscale(rgba, W, H, premul, maxPeaks = 8) {
+  const minDim = Math.min(W, H);
+  const roiW = Math.min(W, Math.max(360, Math.min(720, Math.floor(W * 0.38))));
+  const roiH = Math.min(H, Math.max(360, Math.min(720, Math.floor(H * 0.38))));
+  const rx0 = W - roiW, ry0 = H - roiH;
+  const nPx = roiW * roiH;
+  const roiChs = [new Float32Array(nPx), new Float32Array(nPx), new Float32Array(nPx)];
+  for (let y = 0; y < roiH; y++) {
+    const sRow = (ry0 + y) * W + rx0, dRow = y * roiW;
+    for (let x = 0; x < roiW; x++) {
+      const sp = (sRow + x) * 4, di = dRow + x;
+      if (premul) {
+        const af = rgba[sp + 3] / 255.0;
+        roiChs[0][di] = rgba[sp] * af; roiChs[1][di] = rgba[sp + 1] * af; roiChs[2][di] = rgba[sp + 2] * af;
+      } else {
+        roiChs[0][di] = rgba[sp]; roiChs[1][di] = rgba[sp + 1]; roiChs[2][di] = rgba[sp + 2];
+      }
+    }
+  }
+  const p1 = buildRgbPyrLevel(roiChs, roiW, roiH, 28.0);
+  const d2 = downsample2xRgbPlanes(roiChs, roiW, roiH);
+  const p2 = buildRgbPyrLevel(d2.chs, d2.w, d2.h, 28.0);
+  const p4 = Math.min(d2.w, d2.h) >= 80 ? (() => { const d4 = downsample2xRgbPlanes(d2.chs, d2.w, d2.h); return buildRgbPyrLevel(d4.chs, d4.w, d4.h, 28.0); })() : null;
+
+  const minSz = Math.max(22, Math.round(0.015 * minDim));
+  const maxSz = Math.min(196, Math.min(roiW, roiH) - 4);
+  const scales = [22, 26, 30, 34, 38, 44, 48, 54, 62, 68, 76, 86, 96, 108, 124, 144, 168, 192];
+  const rawPeaks = [];
+
+  for (const sz of scales) {
+    if (sz < minSz || sz > maxSz) continue;
+    let pyr, lv, psz, step;
+    if (sz >= 104 && p4 && Math.min(p4.origW, p4.origH) >= (sz >> 2) + 6) {
+      pyr = 4; lv = p4; psz = Math.max(12, Math.round(sz / 4)); step = 1;
+    } else if (sz >= 32 && Math.min(p2.origW, p2.origH) >= (sz >> 1) + 6) {
+      pyr = 2; lv = p2; psz = Math.max(12, Math.round(sz / 2)); step = 1;
+    } else {
+      pyr = 1; lv = p1; psz = sz; step = 2;
+    }
+    const tpl = getIntTemplate(psz);
+    const pts = tpl.sparsePts, pre = tpl.prePts;
+    const nPts = pts.length >> 2;
+    if (!nPts) continue;
+    const pw = psz + 4;
+    const maxY = lv.h - pw + 1, maxX = lv.w - pw + 1;
+    if (maxY <= 0 || maxX <= 0) continue;
+
+    const gH = Math.ceil(maxY / step), gW = Math.ceil(maxX / step);
+    const nccMap = new Float32Array(gW * gH);
+    const { gx, gy, g2, w: lw } = lv;
+    const gx0 = gx[0], gy0 = gy[0], g20 = g2[0];
+    const gx1 = gx[1], gy1 = gy[1], g21 = g2[1];
+    const gx2 = gx[2], gy2 = gy[2], g22 = g2[2];
+    const tEn = tpl.sparseEnergy;
+    const peFloor = 0.06 * nPts, peFloor3 = peFloor * 3.0;
+    const hasPre = pre.length === 32;
+
+    for (let gyi = 0; gyi < gH; gyi++) {
+      const by = gyi * step, dstRow = gyi * gW;
+      for (let gxi = 0; gxi < gW; gxi++) {
+        const bx = gxi * step;
+        if (hasPre) {
+          let passPre = false;
+          for (let c = 0; c < 3; c++) {
+            const gxc = gx[c], gyc = gy[c];
+            let qPos = 0, qNeg = 0, tot = 0;
+            for (let q = 0; q < 32; q += 8) {
+              const ia = (by + pre[q + 1]) * lw + (bx + pre[q]);
+              const ib = (by + pre[q + 5]) * lw + (bx + pre[q + 4]);
+              const dq = gxc[ia] * pre[q + 2] + gyc[ia] * pre[q + 3] + gxc[ib] * pre[q + 6] + gyc[ib] * pre[q + 7];
+              tot += dq;
+              if (dq > 0.05) qPos++; else if (dq < -0.05) qNeg++;
+            }
+            if ((qPos >= 2 && tot > 0.15) || (qNeg >= 2 && tot < -0.15)) { passPre = true; break; }
+          }
+          if (!passPre) continue;
+        }
+        let d0 = 0, p0 = 0, d1 = 0, p1c = 0, d2c = 0, p2c = 0;
+        for (let k = 0; k < pts.length; k += 4) {
+          const idx = (by + pts[k + 1]) * lw + (bx + pts[k]);
+          const tx = pts[k + 2], ty = pts[k + 3];
+          d0 += gx0[idx] * tx + gy0[idx] * ty; p0 += g20[idx];
+          d1 += gx1[idx] * tx + gy1[idx] * ty; p1c += g21[idx];
+          d2c += gx2[idx] * tx + gy2[idx] * ty; p2c += g22[idx];
+        }
+        const ad0 = Math.abs(d0), ad1 = Math.abs(d1), ad2 = Math.abs(d2c);
+        if (Math.max(ad0, ad1, ad2) / tEn < 0.32) continue;
+        const n0 = ad0 / Math.sqrt(Math.max(p0, peFloor) * tEn);
+        const n1 = ad1 / Math.sqrt(Math.max(p1c, peFloor) * tEn);
+        const n2 = ad2 / Math.sqrt(Math.max(p2c, peFloor) * tEn);
+        const nRgb = Math.sqrt((d0 * d0 + d1 * d1 + d2c * d2c) / (Math.max(p0 + p1c + p2c, peFloor3) * tEn));
+        const best = Math.max(nRgb, n0, n1, n2);
+        nccMap[dstRow + gxi] = best > 1.0 ? 1.0 : best;
+      }
+    }
+
+    for (let p = 0; p < 3; p++) {
+      let bestVal = 0, bestIdx = -1;
+      for (let i = 0; i < nccMap.length; i++) if (nccMap[i] > bestVal) { bestVal = nccMap[i]; bestIdx = i; }
+      if (bestVal < 0.38 || bestIdx < 0) break;
+      const gyi = (bestIdx / gW) | 0, gxi = bestIdx - gyi * gW;
+      const radS = Math.max(3, Math.floor(psz / (2 * step)));
+      for (let y = Math.max(0, gyi - radS); y <= Math.min(gH - 1, gyi + radS); y++) {
+        const r = y * gW;
+        for (let x = Math.max(0, gxi - radS); x <= Math.min(gW - 1, gxi + radS); x++) nccMap[r + x] = 0;
+      }
+      const fullX = Math.max(0, Math.min(W - sz, rx0 + Math.round(gxi * step * pyr)));
+      const fullY = Math.max(0, Math.min(H - sz, ry0 + Math.round(gyi * step * pyr)));
+      rawPeaks.push({ score: bestVal, x: fullX, y: fullY, sz });
+    }
+  }
+
+  rawPeaks.sort((a, b) => b.score - a.score);
+  const selected = [];
+  for (const pk of rawPeaks) {
+    const cx = pk.x + pk.sz * 0.5, cy = pk.y + pk.sz * 0.5;
+    let dup = false;
+    for (const s of selected) {
+      if (Math.hypot(cx - (s.x + s.sz * 0.5), cy - (s.y + s.sz * 0.5)) < Math.max(pk.sz, s.sz) * 0.45 && Math.abs(pk.sz - s.sz) <= Math.max(4, Math.floor(0.10 * s.sz))) {
+        dup = true; break;
+      }
+    }
+    if (!dup) {
+      selected.push({ x: pk.x, y: pk.y, sz: pk.sz, score: pk.score, tag: `br_s${pk.sz}` });
+      if (selected.length >= maxPeaks) break;
+    }
+  }
+  return selected;
 }
 
 function scanFullImageRgbMultiscale(rgba, W, H, premul, maxPeaks = 8) {
@@ -1156,7 +1386,7 @@ function solveJointAlphaAndColor(
     if (kHint !== null) priorPen += 0.12 * (kVal - kHint) ** 2;
 
     const fitCore = dirLoss + pairLoss;
-    return { total: fitCore + texLoss + 0.045 * gPen + neutralPen + priorPen, fitCore, rec };
+    return { total: fitCore + texLoss + 0.045 * gPen + neutralPen + priorPen, fitCore, dirLoss, rec };
   };
 
   const scoreK = (kVal) => {
@@ -1165,26 +1395,26 @@ function solveJointAlphaAndColor(
     if (Math.max(...wTint) - Math.min(...wTint) > 10.0) {
       const rt = evalWLoss(kVal, wTint, gpenTint);
       if (rt.total < rn.total && rt.fitCore < rn.fitCore * 0.65 && (rn.fitCore - rt.fitCore) >= 0.06) {
-        return { loss: rt.total, rec: rt.rec, w: wTint };
+        return { loss: rt.total, dirLoss: rt.dirLoss, rec: rt.rec, w: wTint };
       }
     }
-    return { loss: rn.total, rec: rn.rec, w: wNeu };
+    return { loss: rn.total, dirLoss: rn.dirLoss, rec: rn.rec, w: wNeu };
   };
 
-  let bestLoss = 1e18, bestK = ALPHA_PEAK, bestRec = new Float32Array(rgbPatch), bestW = [WM_WHITE, WM_WHITE, WM_WHITE];
+  let bestLoss = 1e18, bestDirLoss = 1e18, bestK = ALPHA_PEAK, bestRec = new Float32Array(rgbPatch), bestW = [WM_WHITE, WM_WHITE, WM_WHITE];
   for (const kv of gridSet) {
     const r = scoreK(kv);
-    if (r.loss < bestLoss) { bestLoss = r.loss; bestK = kv; bestRec = r.rec; bestW = r.w; }
+    if (r.loss < bestLoss) { bestLoss = r.loss; bestDirLoss = r.dirLoss; bestK = kv; bestRec = r.rec; bestW = r.w; }
   }
   for (const dk of [-0.012, 0.012]) {
     const kv = Math.max(0.045, Math.min(MAX_AUTO_OPACITY, bestK + dk));
     const r = scoreK(kv);
-    if (r.loss < bestLoss * 0.985) { bestLoss = r.loss; bestK = kv; bestRec = r.rec; bestW = r.w; }
+    if (r.loss < bestLoss * 0.985) { bestLoss = r.loss; bestDirLoss = r.dirLoss; bestK = kv; bestRec = r.rec; bestW = r.w; }
   }
 
   let satCnt = 0;
   for (let i = 0; i < rgbPatch.length; i++) if (rgbPatch[i] >= 254.5) satCnt++;
-  if (satCnt / rgbPatch.length >= 0.04 && bestLoss > 0.35) {
+  if (satCnt / rgbPatch.length >= 0.04 && bestDirLoss > 0.20) {
     const wBoost = [255, 255, 255];
     for (let c = 0; c < 3; c++) {
       const vs = [], ws = [];
@@ -1210,7 +1440,7 @@ function solveJointAlphaAndColor(
         }
         dlb += (da * da) / (tEn * Math.max(peOrigC[c], 16.0));
       }
-      if (dlb < 0.08) { bestK = ALPHA_PEAK; bestRec = recB; bestW = wbv; }
+      if (dlb < Math.min(0.08, bestDirLoss * 0.45)) { bestK = ALPHA_PEAK; bestRec = recB; bestW = wbv; }
     }
   }
 
@@ -1270,10 +1500,9 @@ function quadSymmetrySignedOk(qNccs, qBgs, polarity, strict) {
   const aligned = qNccs.map(n => n * polarity);
   let active = [];
   if (polarity > 0) {
-    for (let i = 0; i < 4; i++) if (qBgs[i] < 238.0) active.push(aligned[i]);
-    if (!active.length) for (let i = 0; i < 4; i++) if (qBgs[i] < 252.5) active.push(aligned[i]);
+    for (let i = 0; i < 4; i++) if (qBgs[i] < 251.5 || aligned[i] >= 0.25) active.push(aligned[i]);
   } else {
-    for (let i = 0; i < 4; i++) if (qBgs[i] > 12.0) active.push(aligned[i]);
+    for (let i = 0; i < 4; i++) if (qBgs[i] > 3.5 || aligned[i] >= 0.25) active.push(aligned[i]);
   }
   if (!active.length) active = aligned.slice();
   active.sort((a, b) => b - a);
@@ -1440,12 +1669,15 @@ function refineContinuousParams(rgba, W, H, x0, y0, sz0, isCanon, isCanon48, pre
     for (let i = 0; i < nOut; i++) if (eb[i]) eBeforeRgb += g0.gx[i] * g0.gx[i] + g0.gy[i] * g0.gy[i];
   }
 
-  const evalObj = (dxF, dyF, szF, sigF, ewF, fixedK = null, applyBil = false) => {
-    const u = renderUnitSdf(outSz, szF, dxF, dyF, sigF, pad, ewF);
+  let shapeId = 0;
+
+  const evalObj = (dxF, dyF, szF, sigF, ewF, fixedK = null, applyBil = false, shId = null) => {
+    const sid = shId === null ? shapeId : shId;
+    const u = renderUnitSdf(outSz, szF, dxF, dyF, sigF, pad, ewF, sid);
     const tg = sobelXY(u, outSz, outSz);
     const cIdx = [];
     for (let i = 0; i < nOut; i++) if (tg.gx[i] * tg.gx[i] + tg.gy[i] * tg.gy[i] > 1e-4) cIdx.push(i);
-    const isNat = bestSz === 48 && Math.abs(szF - 48) < 0.02 && Math.abs(dxF) < 0.02 && Math.abs(dyF) < 0.02 && sigF < 0.04 && Math.abs(ewF - 1.0) < 0.05;
+    const isNat = sid === 0 && bestSz === 48 && Math.abs(szF - 48) < 0.02 && Math.abs(dxF) < 0.02 && Math.abs(dyF) < 0.02 && sigF < 0.04 && Math.abs(ewF - 1.0) < 0.05;
     const sol = solveJointAlphaAndColor(rgbPatch, u, tg.gx, tg.gy, cIdx, outSz, surroundRgb, isNat, ewF, sigF, null, fixedK, applyBil);
     const rChs = splitRgbChannels(sol.rec, nOut);
     let eGrad = 0;
@@ -1457,13 +1689,18 @@ function refineContinuousParams(rgba, W, H, x0, y0, sz0, isCanon, isCanon48, pre
   };
 
   let curDx = 0, curDy = 0, curSz = bestSz, curSig = 0, curEw = 1.0;
-  let best = evalObj(curDx, curDy, curSz, curSig, curEw, null, true);
-  const earlyThresh = (bestSz <= 64 && best.peakAlpha <= 0.36) ? 0.022 : 0.012;
+  let best = evalObj(curDx, curDy, curSz, curSig, curEw, null, true, 0);
+  if (bestSz >= 54) {
+    const r96 = evalObj(curDx, curDy, curSz, curSig, curEw, null, true, 1);
+    const pref96 = (r96.e < best.e * 0.992) || (bestSz === 96 && r96.peakAlpha >= 0.44 && r96.e <= best.e * 1.005);
+    if (pref96) { shapeId = 1; best = r96; }
+  }
+  const earlyThresh = ((bestSz <= 64 && best.peakAlpha <= 0.36) || (shapeId === 1 && bestSz === 96)) ? 0.022 : 0.012;
   if (best.e / eBeforeRgb <= earlyThresh) {
     const alphaY = new Float32Array(nOut);
     for (let i = 0; i < nOut; i++) alphaY[i] = best.u[i] * best.peakAlpha;
     best.rec = ycbcrChromaAlphaRefine(rgbPatch, best.rec, alphaY, best.wmRgb, eb, outSz);
-    return { bx: bestX, by: bestY, bsz: bestSz, dxF: curDx, dyF: curDy, szF: curSz, sigF: curSig, ewF: curEw, recPad: best.rec, wmRgb: best.wmRgb, peakAlpha: best.peakAlpha };
+    return { bx: bestX, by: bestY, bsz: bestSz, dxF: curDx, dyF: curDy, szF: curSz, sigF: curSig, ewF: curEw, recPad: best.rec, wmRgb: best.wmRgb, peakAlpha: best.peakAlpha, shapeId };
   }
 
   best = evalObj(curDx, curDy, curSz, curSig, curEw, best.peakAlpha, false);
@@ -1521,11 +1758,12 @@ function refineContinuousParams(rgba, W, H, x0, y0, sz0, isCanon, isCanon48, pre
     }
   }
   if (bestSz === 48 && best.e >= nativeE * 0.965) { curDx = 0; curDy = 0; curSz = 48; curSig = 0; curEw = 1.0; }
+  else if (bestSz === 96 && shapeId === 1 && best.e >= nativeE * 0.955) { curDx = 0; curDy = 0; curSz = 96; curSig = 0; curEw = 1.0; }
   best = evalObj(curDx, curDy, curSz, curSig, curEw, null, true);
   const alphaY = new Float32Array(nOut);
   for (let i = 0; i < nOut; i++) alphaY[i] = best.u[i] * best.peakAlpha;
   best.rec = ycbcrChromaAlphaRefine(rgbPatch, best.rec, alphaY, best.wmRgb, eb, outSz);
-  return { bx: bestX, by: bestY, bsz: bestSz, dxF: curDx, dyF: curDy, szF: curSz, sigF: curSig, ewF: curEw, recPad: best.rec, wmRgb: best.wmRgb, peakAlpha: best.peakAlpha };
+  return { bx: bestX, by: bestY, bsz: bestSz, dxF: curDx, dyF: curDy, szF: curSz, sigF: curSig, ewF: curEw, recPad: best.rec, wmRgb: best.wmRgb, peakAlpha: best.peakAlpha, shapeId };
 }
 
 function applyContourRingingDampener(recPatch, uMap, sz, blurSigma, edgeRatio, peakAlpha, edgeWidth) {
@@ -1647,14 +1885,14 @@ function applyContourRingingDampener(recPatch, uMap, sz, blurSigma, edgeRatio, p
   return { out, applied: true };
 }
 
-function verifyAndExtractRemoval(rgba, W, H, cx0, cy0, csz0, ctag, isCanon, premul) {
+function verifyAndExtractRemoval(rgba, W, H, cx0, cy0, csz0, ctag, isCanon, premul, isBrRoi = false) {
   const ref = refineContinuousParams(rgba, W, H, cx0, cy0, csz0, isCanon, isCanon && csz0 === 48, premul);
   if (!ref) return { payload: null, ncc: 0 };
-  const { bx, by, bsz, dxF, dyF, szF, sigF, ewF, recPad, wmRgb, peakAlpha } = ref;
+  const { bx, by, bsz, dxF, dyF, szF, sigF, ewF, recPad, wmRgb, peakAlpha, shapeId = 0 } = ref;
   if (peakAlpha > MAX_AUTO_OPACITY) return { payload: null, ncc: 0 };
 
   const pad = 6, outSz = bsz + 2 * pad, nOut = outSz * outSz;
-  const uRef = renderUnitSdf(outSz, szF, dxF, dyF, sigF, pad, ewF);
+  const uRef = renderUnitSdf(outSz, szF, dxF, dyF, sigF, pad, ewF, shapeId);
   const alphaRef = new Float32Array(nOut);
   for (let i = 0; i < nOut; i++) alphaRef[i] = Math.min(MAX_ALPHA_CLAMP, uRef[i] * peakAlpha);
   const { gx: tgx, gy: tgy } = sobelXY(uRef, outSz, outSz);
@@ -1782,7 +2020,7 @@ function verifyAndExtractRemoval(rgba, W, H, cx0, cy0, csz0, ctag, isCanon, prem
 
   if (!useRobust) {
     const actD = [];
-    for (let q = 0; q < 4; q++) if (probePol > 0 ? qBgs[q] < 238.0 : qBgs[q] > 12.0) actD.push(qDeltas[q]);
+    for (let q = 0; q < 4; q++) if (probePol > 0 ? qBgs[q] < 248.0 : qBgs[q] > 8.0) actD.push(qDeltas[q]);
     if (actD.length >= 3) {
       const dMed = medianOf(actD.slice()), dMax = Math.max(...actD);
       const ratioLim = (isCanon && evalIdx !== contourIdx) ? 5.2 : 3.8;
@@ -1847,13 +2085,23 @@ function verifyAndExtractRemoval(rgba, W, H, cx0, cy0, csz0, ctag, isCanon, prem
   }
   const rgbEr = rgbEA / rgbEB;
   const wSpread = Math.max(...wmRgb) - Math.min(...wmRgb);
+  const normScale = (1.0 - 0.55 * peakAlpha) ** 2;
+  let neuralErRescue = false;
   if (!isCanon) {
     if (wSpread > 52.0 && rgbEr > 0.20) return { payload: null, ncc: effNccB };
     if (wSpread > 90.0 && peakAlpha > 0.80) return { payload: null, ncc: effNccB };
-    if (rgbEr > 0.56 && edgeRatio > 0.42) return { payload: null, ncc: effNccB };
+    if (rgbEr > 0.56 && edgeRatio > 0.42) {
+      const canRescue =
+        wSpread <= 45.0 &&
+        ((gradNccB - gradNccA) >= 0.44 || (robNccB - robNccA) >= 0.44) &&
+        (Math.abs(gradNccA) <= 0.18 || Math.abs(robNccA) <= 0.20) &&
+        ((edgeRatio * normScale) <= 0.96 || robEr <= 0.88) &&
+        (rgbEr * normScale) <= 0.96;
+      if (canRescue) neuralErRescue = true;
+      else return { payload: null, ncc: effNccB };
+    }
   }
 
-  const normScale = (1.0 - 0.55 * peakAlpha) ** 2;
   const minDrop = isCanon ? 0.24 : 0.36;
   let maxEr;
   if (isCanon) maxEr = Math.min(0.99, Math.max(0.85, 1.12 - 0.55 * gradNccB * gradNccB));
@@ -1866,7 +2114,19 @@ function verifyAndExtractRemoval(rgba, W, H, cx0, cy0, csz0, ctag, isCanon, prem
   let maxAfter = isCanon ? 0.32 : 0.24;
   const deltaA = Math.abs(dotA / tEnEval);
   if (edgeRatio <= 0.06 && deltaA <= 1.35 && gradNccB >= 0.85) maxAfter = 0.52;
-  const l2ErOk = (edgeRatio <= maxEr) || (isCanon && robEr <= 0.88) || (isCanon && (edgeRatio * normScale) <= 0.96 && Math.abs(gradNccA) <= 0.14 && (gradNccB - gradNccA) >= 0.30);
+  let l2ErOk = (edgeRatio <= maxEr) || (isCanon && robEr <= 0.88) || (isCanon && (edgeRatio * normScale) <= 0.96 && Math.abs(gradNccA) <= 0.14 && (gradNccB - gradNccA) >= 0.30);
+  if (!isCanon && !l2ErOk) {
+    if (
+      wSpread <= 45.0 &&
+      (gradNccB - gradNccA) >= 0.44 &&
+      Math.abs(gradNccA) <= 0.18 &&
+      ((edgeRatio * normScale) <= 0.96 || robEr <= 0.88) &&
+      (rgbEr * normScale) <= 0.96
+    ) {
+      l2ErOk = true;
+      neuralErRescue = true;
+    }
+  }
   const l2Pass = (gradNccB - gradNccA) >= minDrop && Math.abs(gradNccA) <= maxAfter && l2ErOk;
   const robErOk = (robEr <= 0.88) || (isCanon && (robEr * normScale) <= 0.94 && Math.abs(robNccA) <= 0.22);
   const robPass = useRobust && (robNccB - robNccA) >= 0.30 && Math.abs(robNccA) <= 0.28 && robErOk;
@@ -1884,7 +2144,11 @@ function verifyAndExtractRemoval(rgba, W, H, cx0, cy0, csz0, ctag, isCanon, prem
   });
   const isPartialClip = isCanon && evalIdx !== contourIdx;
   if (lowSnrRescue) {
-    if (sn.pWm < 0.85 || Math.abs(gradNccA) > 0.16) return { payload: null, ncc: gradNccB };
+    const reqP = (isCanon && probePol < 0 && Math.abs(gradNccA) <= 0.14) ? 0.72 : 0.85;
+    if (sn.pWm < reqP || Math.abs(gradNccA) > 0.16) return { payload: null, ncc: gradNccB };
+  } else if (neuralErRescue) {
+    const reqErP = isBrRoi ? 0.72 : 0.86;
+    if (sn.pWm < reqErP) return { payload: null, ncc: gradNccB };
   } else if (isPartialClip && gradNccB >= 0.55 && Math.abs(gradNccA) <= 0.16) {
     // Blown highlight covers part of star: trust strict clipped physics proof
   } else {
@@ -2129,6 +2393,15 @@ export function detectAndRemoveCornerMarkInPlace(rgba, W, H) {
   }
 
   if (!removedPayloads.length) {
+    const brPeaks = scanBrCornerMultiscale(rgba, W, H, hasTransparency, 8);
+    for (const pk of brPeaks) {
+      const v = verifyAndExtractRemoval(rgba, W, H, pk.x, pk.y, pk.sz, pk.tag, false, hasTransparency, true);
+      if (v.ncc > bestRejectedNcc) bestRejectedNcc = v.ncc;
+      if (v.payload) { removedPayloads.push(v.payload); break; }
+    }
+  }
+
+  if (!removedPayloads.length) {
     const peaks = scanFullImageRgbMultiscale(rgba, W, H, hasTransparency, 8);
     for (const pk of peaks) {
       if (removedPayloads.length >= 3) break;
@@ -2138,7 +2411,7 @@ export function detectAndRemoveCornerMarkInPlace(rgba, W, H) {
       }
       const rcx = pk.x + pk.sz * 0.5, rcy = pk.y + pk.sz * 0.5;
       if (removedPayloads.some(rp => Math.hypot(rcx - (rp.bx + rp.dxF + rp.szF * 0.5), rcy - (rp.by + rp.dyF + rp.szF * 0.5)) < Math.max(pk.sz, rp.szF) * 0.65)) continue;
-      const v = verifyAndExtractRemoval(rgba, W, H, pk.x, pk.y, pk.sz, pk.tag, false, hasTransparency);
+      const v = verifyAndExtractRemoval(rgba, W, H, pk.x, pk.y, pk.sz, pk.tag, false, hasTransparency, false);
       if (v.ncc > bestRejectedNcc) bestRejectedNcc = v.ncc;
       if (v.payload) removedPayloads.push(v.payload);
     }
@@ -2236,9 +2509,9 @@ export function removeCornerMarkAtPoint(rgba, W, H, clickX, clickY) {
   if (best.ncc >= 0.24) {
     const ref = refineContinuousParams(rgba, W, H, best.x, best.y, best.sz, true, false, hasTransparency);
     if (ref) {
-      const { bx, by, bsz, dxF, dyF, szF, sigF, ewF, recPad, peakAlpha } = ref;
+      const { bx, by, bsz, dxF, dyF, szF, sigF, ewF, recPad, peakAlpha, shapeId = 0 } = ref;
       const pad = 6, outSz = bsz + 2 * pad, nOut = outSz * outSz;
-      const uRef = renderUnitSdf(outSz, szF, dxF, dyF, sigF, pad, ewF);
+      const uRef = renderUnitSdf(outSz, szF, dxF, dyF, sigF, pad, ewF, shapeId);
       const damp = applyContourRingingDampener(recPad, uRef, outSz, sigF, 0.25, peakAlpha, ewF);
       const recFinal = damp.out;
       const py0 = by - pad, px0 = bx - pad;

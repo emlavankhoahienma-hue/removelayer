@@ -1,7 +1,7 @@
-import { inspectBrowserFile, processBrowserFile, applyManualRemovalToBuffer } from './engine.js?v=18';
-import { TRANSLATIONS } from './i18n.js?v=18';
-import { buildZipBlob } from './zip.js?v=18';
-import { createHalftone3DSession, playHalftone3DReveal } from './halftone3d.js?v=18';
+import { inspectBrowserFile, processBrowserFile, applyManualRemovalToBuffer } from './engine.js?v=19';
+import { TRANSLATIONS } from './i18n.js?v=19';
+import { buildZipBlob } from './zip.js?v=19';
+import { createHalftone3DSession, playHalftone3DReveal } from './halftone3d.js?v=19';
 
 const isDesktop = () => Boolean(window.pywebview && window.pywebview.api);
 const webSessionId = 's_' + Math.random().toString(36).slice(2, 10);
@@ -56,7 +56,7 @@ function schedulePoolIdleCleanup() {
 }
 
 function createPoolWorker() {
-  const w = new Worker('./worker.js?v=18', { type: 'module' });
+  const w = new Worker('./worker.js?v=19', { type: 'module' });
   w.onmessage = (e) => {
     const data = e.data || {};
     const job = workerPending.get(data.id);

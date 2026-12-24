@@ -39,6 +39,13 @@ _PREMULT_48_ZLIB_B64 = (
     "SyES24hZGOS+oPfRnIH/3z6VyVycbf8B9r8hMRfOBcE09Os="
 )
 
+# D4-symmetric native 96x96 unit alpha octant (48x49/2 = 1176 bytes zlib+b64, calibrated from lg_96_m64)
+_UNIT_96_OCT_ZLIB_B64 = (
+    "eNpjYCAF5L4iRbX4//8kqI4kRfU8EhQ/JVqt3X9ilU4iVuVj4hSCbCZC3WZilMn+J0JVN2FFQh//EFJT8///nz/4lPA//4/f"
+    "Iog7cCqQ+4lXfgnYehzSXkBJXLJc9/7/x2Vy139cchb/cUhJ38Mhs/w/Voma/9jEnf5jEVb4hCmq8PA/uqDCPTSh//y3/w89"
+    "8AcUZ7+BCADXtp3w"
+)
+
 WM_WHITE = 252.2
 MAX_ALPHA_CLAMP = 0.93
 MAX_AUTO_OPACITY = 0.925
@@ -50,38 +57,92 @@ def _load_canonical_alpha_48() -> np.ndarray:
     return np.clip(u8 / WM_WHITE, 0.0, MAX_ALPHA_CLAMP)
 
 
+def _load_canonical_unit_96() -> np.ndarray:
+    oct_b = zlib.decompress(base64.b64decode(_UNIT_96_OCT_ZLIB_B64))
+    q48 = np.zeros((48, 48), dtype=np.uint8)
+    idx = 0
+    for y in range(48):
+        for x in range(y, 48):
+            v = oct_b[idx]
+            q48[y, x] = v
+            q48[x, y] = v
+            idx += 1
+    u96 = np.empty((96, 96), dtype=np.float32)
+    qf = q48.astype(np.float32) * (1.0 / 255.0)
+    u96[:48, :48] = qf
+    u96[:48, 48:] = qf[:, ::-1]
+    u96[48:, :48] = qf[::-1, :]
+    u96[48:, 48:] = qf[::-1, ::-1]
+    return u96
+
+
 ALPHA_48: np.ndarray = _load_canonical_alpha_48()
 ALPHA_PEAK: float = float(np.max(ALPHA_48))
 UNIT_48: np.ndarray = np.clip(ALPHA_48 / max(ALPHA_PEAK, 1e-6), 0.0, 1.0).astype(np.float32)
+UNIT_96: np.ndarray = _load_canonical_unit_96()
 
 
-def _build_sdf_48(alpha_48: np.ndarray) -> np.ndarray:
-    cov = np.clip(alpha_48 / ALPHA_PEAK, 0.0, 1.0)
+def _edt_1d_sq(f: np.ndarray) -> np.ndarray:
+    n = len(f)
+    v = np.zeros(n, dtype=np.int32)
+    z = np.empty(n + 1, dtype=np.float32)
+    k = 0
+    v[0] = 0
+    z[0] = -1e20
+    z[1] = 1e20
+    for q in range(1, n):
+        fq = float(f[q])
+        while True:
+            vk = int(v[k])
+            s = ((fq + q * q) - (float(f[vk]) + vk * vk)) / (2.0 * (q - vk))
+            if s <= z[k]:
+                k -= 1
+            else:
+                break
+        k += 1
+        v[k] = q
+        z[k] = s
+        z[k + 1] = 1e20
+    out = np.empty(n, dtype=np.float32)
+    k = 0
+    for q in range(n):
+        while z[k + 1] < q:
+            k += 1
+        d = q - int(v[k])
+        out[q] = d * d + float(f[v[k]])
+    return out
+
+
+def _build_sdf_from_unit(unit_mask: np.ndarray) -> np.ndarray:
+    cov = np.clip(unit_mask, 0.0, 1.0)
     inside = cov >= 0.5
-    in_pts = np.argwhere(inside).astype(np.float32)
-    out_pts = np.argwhere(~inside).astype(np.float32)
-    yy, xx = np.mgrid[0:48, 0:48].astype(np.float32)
+    h, w = cov.shape
 
-    pts_all = np.stack([yy.ravel(), xx.ravel()], axis=1)
-    d_in = np.zeros(48 * 48, dtype=np.float32)
-    d_out = np.zeros(48 * 48, dtype=np.float32)
-    in_flat = inside.ravel()
+    def edt2d(zeros: np.ndarray) -> np.ndarray:
+        g = np.where(zeros, 0.0, 1e12).astype(np.float32)
+        for x in range(w):
+            g[:, x] = _edt_1d_sq(g[:, x])
+        for y in range(h):
+            g[y, :] = _edt_1d_sq(g[y, :])
+        return np.sqrt(g)
 
-    in_idx = np.flatnonzero(in_flat)
-    out_idx = np.flatnonzero(~in_flat)
-    if len(in_idx) and len(out_idx):
-        diff_io = pts_all[in_idx, None, :] - out_pts[None, :, :]
-        d_in[in_idx] = np.sqrt(np.min(np.sum(diff_io * diff_io, axis=2), axis=1)) - 0.5
-        diff_oi = pts_all[out_idx, None, :] - in_pts[None, :, :]
-        d_out[out_idx] = np.sqrt(np.min(np.sum(diff_oi * diff_oi, axis=2), axis=1)) - 0.5
-
-    sdf = np.where(in_flat, d_in, -d_out).reshape(48, 48).astype(np.float32)
+    d_in = edt2d(~inside) - 0.5
+    d_out = edt2d(inside) - 0.5
+    sdf = np.where(inside, d_in, -d_out).astype(np.float32)
     aa = (cov > 0.01) & (cov < 0.99)
     sdf[aa] = cov[aa] - 0.5
     return sdf
 
 
-SDF_48: np.ndarray = _build_sdf_48(ALPHA_48)
+SDF_48: np.ndarray = _build_sdf_from_unit(UNIT_48)
+_SDF_96_CACHE: Optional[np.ndarray] = None
+
+
+def _get_sdf_96() -> np.ndarray:
+    global _SDF_96_CACHE
+    if _SDF_96_CACHE is None:
+        _SDF_96_CACHE = _build_sdf_from_unit(UNIT_96)
+    return _SDF_96_CACHE
 
 
 @dataclass
@@ -144,9 +205,11 @@ def render_unit_sdf(
     blur_sigma: float = 0.0,
     pad: int = 0,
     edge_width: float = 1.0,
+    shape_id: int = 0,
 ) -> np.ndarray:
     if (
-        abs(star_size - 48.0) < 0.015
+        shape_id == 0
+        and abs(star_size - 48.0) < 0.015
         and abs(dx) < 0.015
         and abs(dy) < 0.015
         and blur_sigma < 0.04
@@ -155,7 +218,22 @@ def render_unit_sdf(
     ):
         return UNIT_48.copy() if pad == 0 else np.pad(UNIT_48, pad, mode="constant", constant_values=0.0)
 
-    scale = 48.0 / float(star_size)
+    if (
+        shape_id == 1
+        and abs(star_size - 96.0) < 0.015
+        and abs(dx) < 0.015
+        and abs(dy) < 0.015
+        and blur_sigma < 0.04
+        and abs(edge_width - 1.0) < 0.02
+        and out_size == 96 + 2 * pad
+    ):
+        return UNIT_96.copy() if pad == 0 else np.pad(UNIT_96, pad, mode="constant", constant_values=0.0)
+
+    ref_sz = 96.0 if shape_id == 1 else 48.0
+    ref_lim = 95 if shape_id == 1 else 47
+    sdf_ref = _get_sdf_96() if shape_id == 1 else SDF_48
+
+    scale = ref_sz / float(star_size)
     coords = np.arange(out_size, dtype=np.float32)
     xs = (coords - float(pad) - float(dx) + 0.5) * scale - 0.5
     ys = (coords - float(pad) - float(dy) + 0.5) * scale - 0.5
@@ -167,11 +245,11 @@ def render_unit_sdf(
     fy = gy - y0
 
     def sample_sdf(ix: np.ndarray, iy: np.ndarray) -> np.ndarray:
-        cx = np.clip(ix, 0, 47)
-        cy = np.clip(iy, 0, 47)
-        val = SDF_48[cy, cx]
-        ox = np.maximum(0, -ix) + np.maximum(0, ix - 47)
-        oy = np.maximum(0, -iy) + np.maximum(0, iy - 47)
+        cx = np.clip(ix, 0, ref_lim)
+        cy = np.clip(iy, 0, ref_lim)
+        val = sdf_ref[cy, cx]
+        ox = np.maximum(0, -ix) + np.maximum(0, ix - ref_lim)
+        oy = np.maximum(0, -iy) + np.maximum(0, iy - ref_lim)
         outside = np.sqrt(ox.astype(np.float32) ** 2 + oy.astype(np.float32) ** 2)
         return val - outside
 
@@ -182,7 +260,7 @@ def render_unit_sdf(
     sdf = (s00 * (1.0 - fx) + s10 * fx) * (1.0 - fy) + (s01 * (1.0 - fx) + s11 * fx) * fy
 
     ew = max(0.85, float(edge_width))
-    sdf_px = sdf * (float(star_size) / 48.0)
+    sdf_px = sdf * (float(star_size) / ref_sz)
     cov = np.clip(sdf_px / ew + 0.5, 0.0, 1.0).astype(np.float32)
     if blur_sigma > 0.04:
         cov = _sep_gaussian_blur(cov, blur_sigma, mode="constant")
@@ -198,8 +276,11 @@ def render_alpha_sdf(
     blur_sigma: float = 0.0,
     pad: int = 0,
     edge_width: float = 1.0,
+    shape_id: int = 0,
 ) -> np.ndarray:
-    u = render_unit_sdf(out_size, star_size, dx=dx, dy=dy, blur_sigma=blur_sigma, pad=pad, edge_width=edge_width)
+    u = render_unit_sdf(
+        out_size, star_size, dx=dx, dy=dy, blur_sigma=blur_sigma, pad=pad, edge_width=edge_width, shape_id=shape_id
+    )
     alpha = (u * ALPHA_PEAK).astype(np.float32)
     alpha[alpha < 0.0025] = 0.0
     return alpha
@@ -539,24 +620,27 @@ def _scan_full_image_rgb_multiscale(
 
     pyr_levels: Dict[int, Tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
 
-    def build_lvl(img_rgb: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    def build_lvl(img_rgb: np.ndarray, huber_cap: float = 0.0) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         p = np.pad(img_rgb, ((2, 2), (2, 2), (0, 0)), mode="edge")
         gx = np.empty_like(p, dtype=np.float32)
         gy = np.empty_like(p, dtype=np.float32)
         for c in range(3):
-            gx[..., c], gy[..., c] = _sobel_xy(p[..., c])
+            gxc, gyc = _sobel_xy(p[..., c])
+            if huber_cap > 0.0:
+                gxc, gyc = _clip_grad_xy(gxc, gyc, huber_cap)
+            gx[..., c], gy[..., c] = gxc, gyc
         g2 = (gx * gx + gy * gy).astype(np.float32)
         return gx, gy, g2
 
     if max_dim <= 1400:
-        pyr_levels[1] = build_lvl(rgb_arr)
+        pyr_levels[1] = build_lvl(rgb_arr, huber_cap=28.0)
     r2 = _downsample_2x_rgb(rgb_arr)
-    pyr_levels[2] = build_lvl(r2)
+    pyr_levels[2] = build_lvl(r2, huber_cap=28.0)
     r4 = _downsample_2x_rgb(r2)
-    pyr_levels[4] = build_lvl(r4)
+    pyr_levels[4] = build_lvl(r4, huber_cap=28.0)
     if min_dim >= 1200:
         r8 = _downsample_2x_rgb(r4)
-        pyr_levels[8] = build_lvl(r8)
+        pyr_levels[8] = build_lvl(r8, huber_cap=28.0)
 
     min_full_sz = max(22, int(round(0.015 * min_dim)))
     scales = [22, 26, 28, 32, 36, 42, 48, 56, 64, 74, 86, 96, 112, 128, 144, 164, 192, 224, 256]
@@ -678,6 +762,147 @@ def _scan_full_image_rgb_multiscale(
     return selected
 
 
+def _scan_br_corner_multiscale(
+    rgb_arr: np.ndarray,
+    max_peaks: int = 8,
+) -> List[Tuple[int, int, int, float, str]]:
+    """Tier-1.5 Dedicated Bottom-Right ROI multiscale scan (prevents text/leaves elsewhere starving cropped/resized marks)."""
+    h, w = rgb_arr.shape[:2]
+    min_dim = min(w, h)
+    roi_w = min(w, max(360, min(720, int(w * 0.38))))
+    roi_h = min(h, max(360, min(720, int(h * 0.38))))
+    rx0 = w - roi_w
+    ry0 = h - roi_h
+    roi = rgb_arr[ry0:h, rx0:w]
+
+    def build_lvl(img_rgb: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        p = np.pad(img_rgb, ((2, 2), (2, 2), (0, 0)), mode="edge")
+        gx = np.empty_like(p, dtype=np.float32)
+        gy = np.empty_like(p, dtype=np.float32)
+        for c in range(3):
+            gxc, gyc = _clip_grad_xy(*_sobel_xy(p[..., c]), 28.0)
+            gx[..., c], gy[..., c] = gxc, gyc
+        g2 = (gx * gx + gy * gy).astype(np.float32)
+        return gx, gy, g2
+
+    pyr_levels: Dict[int, Tuple[np.ndarray, np.ndarray, np.ndarray]] = {1: build_lvl(roi)}
+    r2 = _downsample_2x_rgb(roi)
+    pyr_levels[2] = build_lvl(r2)
+    if min(r2.shape[:2]) >= 80:
+        pyr_levels[4] = build_lvl(_downsample_2x_rgb(r2))
+
+    min_sz = max(22, int(round(0.015 * min_dim)))
+    max_sz = min(196, min(roi_w, roi_h) - 4)
+    scales = [22, 26, 30, 34, 38, 44, 48, 54, 62, 68, 76, 86, 96, 108, 124, 144, 168, 192]
+    raw_peaks: List[Tuple[float, int, int, int]] = []
+    use_cv2 = _cv2 is not None
+
+    for sz in scales:
+        if sz < min_sz or sz > max_sz:
+            continue
+        if sz >= 104 and 4 in pyr_levels and min(pyr_levels[4][0].shape[:2]) >= (sz // 4) + 6:
+            pyr, psz, step = 4, max(12, int(round(sz / 4.0))), 1
+        elif sz >= 32 and min(pyr_levels[2][0].shape[:2]) >= (sz // 2) + 6:
+            pyr, psz, step = 2, max(12, int(round(sz / 2.0))), 1
+        else:
+            pyr, psz = 1, sz
+            step = 1 if use_cv2 else 2
+
+        gx_p, gy_p, g2_p = pyr_levels[pyr]
+        tpl = _get_int_template(psz)
+        pw = psz + 4
+        ph_arr, pw_arr = gx_p.shape[:2]
+        max_y = ph_arr - pw + 1
+        max_x = pw_arr - pw + 1
+        if max_y <= 0 or max_x <= 0:
+            continue
+
+        if use_cv2 and step == 1:
+            c_cnt = max(1.0, float(np.sum(tpl.contour_f32)))
+            pe_floor = 0.06 * c_cnt
+            dot2_sum = None
+            pe_sum = None
+            best_ch_map = None
+            max_abs_delta_map = None
+            for ch in range(3):
+                d_c = _cv2.matchTemplate(gx_p[..., ch], tpl.tgx, _cv2.TM_CCORR) + _cv2.matchTemplate(gy_p[..., ch], tpl.tgy, _cv2.TM_CCORR)
+                p_c = _cv2.matchTemplate(g2_p[..., ch], tpl.contour_f32, _cv2.TM_CCORR)
+                abs_d = np.abs(d_c)
+                n_c = abs_d / np.sqrt(np.maximum(p_c, pe_floor) * tpl.t_energy)
+                dl_c = abs_d / tpl.t_energy
+                if dot2_sum is None:
+                    dot2_sum = d_c * d_c
+                    pe_sum = p_c
+                    best_ch_map = n_c
+                    max_abs_delta_map = dl_c
+                else:
+                    dot2_sum += d_c * d_c
+                    pe_sum += p_c
+                    best_ch_map = np.maximum(best_ch_map, n_c)
+                    max_abs_delta_map = np.maximum(max_abs_delta_map, dl_c)
+            rgb_map = np.sqrt(dot2_sum / (np.maximum(pe_sum, pe_floor * 3.0) * tpl.t_energy))
+            ncc_map = np.where(max_abs_delta_map >= 0.32, np.clip(np.maximum(rgb_map, best_ch_map), 0.0, 1.0), 0.0)
+            grid_h, grid_w = ncc_map.shape
+        else:
+            pts = tpl.sparse_pts
+            if len(pts) == 0:
+                continue
+            grid_h = (max_y + step - 1) // step
+            grid_w = (max_x + step - 1) // step
+            t_en = float(np.sum(pts[:, 2] ** 2 + pts[:, 3] ** 2)) + 1e-8
+            pe_floor = 0.06 * len(pts)
+            dot2_sum = np.zeros((grid_h, grid_w), dtype=np.float32)
+            pe_sum = np.zeros((grid_h, grid_w), dtype=np.float32)
+            best_ch_map = np.zeros((grid_h, grid_w), dtype=np.float32)
+            max_abs_delta_map = np.zeros((grid_h, grid_w), dtype=np.float32)
+            for ch in range(3):
+                d_c = np.zeros((grid_h, grid_w), dtype=np.float32)
+                p_c = np.zeros((grid_h, grid_w), dtype=np.float32)
+                for ox_f, oy_f, tx, ty in pts:
+                    ox, oy = int(ox_f), int(oy_f)
+                    d_c += gx_p[oy : oy + max_y : step, ox : ox + max_x : step, ch] * tx + gy_p[oy : oy + max_y : step, ox : ox + max_x : step, ch] * ty
+                    p_c += g2_p[oy : oy + max_y : step, ox : ox + max_x : step, ch]
+                abs_d = np.abs(d_c)
+                n_c = abs_d / np.sqrt(np.maximum(p_c, pe_floor) * t_en)
+                dot2_sum += d_c * d_c
+                pe_sum += p_c
+                best_ch_map = np.maximum(best_ch_map, n_c)
+                max_abs_delta_map = np.maximum(max_abs_delta_map, abs_d / t_en)
+            rgb_map = np.sqrt(dot2_sum / (np.maximum(pe_sum, pe_floor * 3.0) * t_en))
+            ncc_map = np.where(max_abs_delta_map >= 0.32, np.clip(np.maximum(rgb_map, best_ch_map), 0.0, 1.0), 0.0)
+
+        for _ in range(3):
+            flat_idx = int(np.argmax(ncc_map))
+            peak_val = float(ncc_map.ravel()[flat_idx])
+            if peak_val < 0.38:
+                break
+            gy_i, gx_i = divmod(flat_idx, grid_w)
+            rad_s = max(3, psz // (2 * step))
+            ncc_map[
+                max(0, gy_i - rad_s) : min(grid_h, gy_i + rad_s + 1),
+                max(0, gx_i - rad_s) : min(grid_w, gx_i + rad_s + 1),
+            ] = 0.0
+            full_x = max(0, min(w - sz, rx0 + int(round((gx_i * step) * pyr))))
+            full_y = max(0, min(h - sz, ry0 + int(round((gy_i * step) * pyr))))
+            raw_peaks.append((peak_val, full_x, full_y, sz))
+
+    raw_peaks.sort(key=lambda item: item[0], reverse=True)
+    selected: List[Tuple[int, int, int, float, str]] = []
+    for score, px, py, sz in raw_peaks:
+        cx, cy = px + sz * 0.5, py + sz * 0.5
+        duplicate = False
+        for sx, sy, ssz, _, _ in selected:
+            scx, scy = sx + ssz * 0.5, sy + ssz * 0.5
+            if math.hypot(cx - scx, cy - scy) < max(sz, ssz) * 0.45 and abs(sz - ssz) <= max(4, int(0.10 * ssz)):
+                duplicate = True
+                break
+        if not duplicate:
+            selected.append((px, py, sz, score, f"br_s{sz}"))
+            if len(selected) >= max_peaks:
+                break
+    return selected
+
+
 def _estimate_smooth_surround(rgb_patch: np.ndarray, unit_mask: np.ndarray) -> np.ndarray:
     known = unit_mask < 0.015
     if np.all(known) or not np.any(known):
@@ -719,8 +944,12 @@ def _hp_rms_plane(plane: np.ndarray, mask: np.ndarray) -> float:
         + p[1:-1, :-2] + p[1:-1, 1:-1] + p[1:-1, 2:]
         + p[2:, :-2] + p[2:, 1:-1] + p[2:, 2:]
     ) * (1.0 / 9.0)
-    hp = plane - lp
-    return float(np.sqrt(np.mean(hp[mask] ** 2)))
+    abs_hp = np.abs(plane - lp)[mask]
+    # Robust MAD-capped RMS measures isotropic surface grain while ignoring isolated crossing object edges!
+    med = float(np.median(abs_hp))
+    cap = max(4.0, 2.8 * med)
+    clipped = np.minimum(abs_hp, cap)
+    return float(np.sqrt(np.mean(clipped * clipped)))
 
 
 def _weighted_median(values: np.ndarray, weights: np.ndarray) -> float:
@@ -1129,7 +1358,7 @@ def _solve_joint_alpha_and_color(
             gpen_neu = 0.0
         return w_neu, gpen_neu, w_tint, gpen_tint
 
-    def _eval_w_loss(k_val: float, w_vec: np.ndarray, gamut_pen: float) -> Tuple[float, float, np.ndarray]:
+    def _eval_w_loss(k_val: float, w_vec: np.ndarray, gamut_pen: float) -> Tuple[float, float, float, np.ndarray]:
         rec = _invert_with_regularization(
             rgb_patch, u_map, k_val, w_vec, surround_rgb, rms_out_y, apply_bilateral=False
         )
@@ -1194,19 +1423,20 @@ def _solve_joint_alpha_and_color(
 
         fit_core = dir_loss + pair_loss
         total = fit_core + tex_loss + 0.045 * gamut_pen + neutral_pen + prior_pen
-        return total, fit_core, rec
+        return total, fit_core, dir_loss, rec
 
-    def score_k(k_val: float) -> Tuple[float, np.ndarray, np.ndarray]:
+    def score_k(k_val: float) -> Tuple[float, float, np.ndarray, np.ndarray]:
         w_neu, gp_neu, w_tint, gp_tint = estimate_w_candidates(k_val)
-        tot_n, fit_n, rec_n = _eval_w_loss(k_val, w_neu, gp_neu)
+        tot_n, fit_n, dir_n, rec_n = _eval_w_loss(k_val, w_neu, gp_neu)
         # Only accept tinted/colored W (e.g., warm_sepia / cool_teal LUT) if it strongly improves core fit!
         if float(np.max(w_tint) - np.min(w_tint)) > 10.0:
-            tot_t, fit_t, rec_t = _eval_w_loss(k_val, w_tint, gp_tint)
+            tot_t, fit_t, dir_t, rec_t = _eval_w_loss(k_val, w_tint, gp_tint)
             if tot_t < tot_n and fit_t < fit_n * 0.65 and (fit_n - fit_t) >= 0.06:
-                return tot_t, rec_t, w_tint
-        return tot_n, rec_n, w_neu
+                return tot_t, dir_t, rec_t, w_tint
+        return tot_n, dir_n, rec_n, w_neu
 
     best_loss = 1e18
+    best_dir_loss = 1e18
     best_k = ALPHA_PEAK
     best_rec = rgb_patch.copy()
     best_w = np.array([WM_WHITE, WM_WHITE, WM_WHITE], dtype=np.float32)
@@ -1227,21 +1457,20 @@ def _solve_joint_alpha_and_color(
         return rec_f, (float(w_use[0]), float(w_use[1]), float(w_use[2])), float(grid_set[0])
 
     for kv in grid_set:
-        loss, rec_c, w_c = score_k(kv)
+        loss, dloss, rec_c, w_c = score_k(kv)
         if loss < best_loss:
-            best_loss, best_k, best_rec, best_w = loss, kv, rec_c, w_c
+            best_loss, best_dir_loss, best_k, best_rec, best_w = loss, dloss, kv, rec_c, w_c
 
     # Fine 1D step around winning k (±0.012)
     for dk in (-0.012, 0.012):
         kv = float(np.clip(best_k + dk, 0.045, MAX_AUTO_OPACITY))
-        loss, rec_c, w_c = score_k(kv)
+        loss, dloss, rec_c, w_c = score_k(kv)
         if loss < best_loss * 0.985:
-            best_loss, best_k, best_rec, best_w = loss, kv, rec_c, w_c
+            best_loss, best_dir_loss, best_k, best_rec, best_w = loss, dloss, kv, rec_c, w_c
 
     # Exposure-boosted clipped photo guard (e.g., +14% exposure LUT where effective W = 287 > 255 at k=0.305):
-    # ONLY activates when patch has genuine clipped highlights (>=254.5) AND all physical W<=255 solutions
-    # still leave a huge uncancelled positive contour residual!
-    if float(np.mean(rgb_patch >= 254.5)) >= 0.04 and best_loss > 0.35:
+    # ONLY activates when NO physical W<=255 solution at any k could cancel the contour (best_dir_loss > 0.20)!
+    if float(np.mean(rgb_patch >= 254.5)) >= 0.04 and best_dir_loss > 0.20:
         w_boost = np.full(3, 255.0, dtype=np.float32)
         for c in range(3):
             if has_pairs and int(np.count_nonzero(valid_pc[:, c])) >= 6:
@@ -1260,7 +1489,7 @@ def _solve_joint_alpha_and_color(
                 rgx, rgy = _clip_grad_xy(*_sobel_xy(rec_b[..., c]), 26.0)
                 da = float(np.sum(rgx[contour] * tgx[contour] + rgy[contour] * tgy[contour]))
                 dl_b += (da * da) / (t_en * max(float(pe_orig_c[c]), 16.0))
-            if dl_b < 0.08:
+            if dl_b < min(0.08, best_dir_loss * 0.45):
                 best_k, best_rec, best_w = ALPHA_PEAK, rec_b, w_bv
 
     if apply_bilateral and best_k >= 0.68:
@@ -1328,7 +1557,7 @@ def _refine_continuous_params(
     sz0: int,
     is_canon: bool,
     is_canonical_48: bool,
-) -> Tuple[int, int, int, float, float, float, float, float, np.ndarray, Tuple[float, float, float], float]:
+) -> Tuple[int, int, int, float, float, float, float, float, np.ndarray, Tuple[float, float, float], float, int]:
     h, w = rgb_full.shape[:2]
 
     max_ds = 0 if is_canonical_48 else max(6, int(round(sz0 * 0.22)))
@@ -1393,7 +1622,7 @@ def _refine_continuous_params(
 
         best_ncc = max(best_ncc, win_score_full(best_x, best_y, best_sz))
         if best_ncc < (0.28 if is_canon else 0.44):
-            return best_x, best_y, best_sz, 0.0, 0.0, float(best_sz), 0.0, 1.0, np.zeros((1, 1, 3), dtype=np.float32), (WM_WHITE, WM_WHITE, WM_WHITE), ALPHA_PEAK
+            return best_x, best_y, best_sz, 0.0, 0.0, float(best_sz), 0.0, 1.0, np.zeros((1, 1, 3), dtype=np.float32), (WM_WHITE, WM_WHITE, WM_WHITE), ALPHA_PEAK, 0
 
         anchor_x, anchor_y, anchor_sz = best_x, best_y, best_sz
         for sz_t in range(max(min_sz, anchor_sz - 2), min(max_sz, anchor_sz + 2) + 1):
@@ -1411,7 +1640,7 @@ def _refine_continuous_params(
 
         best_ncc = max(best_ncc, win_score_full(best_x, best_y, best_sz))
         if not is_canon and best_ncc < 0.48:
-            return best_x, best_y, best_sz, 0.0, 0.0, float(best_sz), 0.0, 1.0, np.zeros((1, 1, 3), dtype=np.float32), (WM_WHITE, WM_WHITE, WM_WHITE), ALPHA_PEAK
+            return best_x, best_y, best_sz, 0.0, 0.0, float(best_sz), 0.0, 1.0, np.zeros((1, 1, 3), dtype=np.float32), (WM_WHITE, WM_WHITE, WM_WHITE), ALPHA_PEAK, 0
 
     # Fast Tier-2 4-quadrant pre-gate BEFORE expensive coordinate descent!
     if not is_canon:
@@ -1436,13 +1665,13 @@ def _refine_continuous_params(
                     q_best_ok = True
                     break
             if not q_best_ok:
-                return best_x, best_y, best_sz, 0.0, 0.0, float(best_sz), 0.0, 1.0, np.zeros((1, 1, 3), dtype=np.float32), (WM_WHITE, WM_WHITE, WM_WHITE), ALPHA_PEAK
+                return best_x, best_y, best_sz, 0.0, 0.0, float(best_sz), 0.0, 1.0, np.zeros((1, 1, 3), dtype=np.float32), (WM_WHITE, WM_WHITE, WM_WHITE), ALPHA_PEAK, 0
 
     pad = 6
     out_sz = best_sz + 2 * pad
     rgb_patch = _extract_padded_patch(rgb_full, best_x - pad, best_y - pad, out_sz, out_sz)
 
-    u_init = render_unit_sdf(out_sz, float(best_sz), 0.0, 0.0, 0.0, pad=pad, edge_width=1.0)
+    u_init = render_unit_sdf(out_sz, float(best_sz), 0.0, 0.0, 0.0, pad=pad, edge_width=1.0, shape_id=0)
     surround_rgb = _estimate_smooth_surround(rgb_patch, u_init)
 
     tgx_ref, tgy_ref = _sobel_xy(u_init)
@@ -1466,6 +1695,8 @@ def _refine_continuous_params(
         gx0, gy0 = _sobel_xy(rgb_patch[..., c])
         e_before_rgb += float(np.sum(gx0[eb] ** 2 + gy0[eb] ** 2))
 
+    shape_id = 0
+
     def eval_objective(
         dx_f: float,
         dy_f: float,
@@ -1474,11 +1705,13 @@ def _refine_continuous_params(
         ew_f: float,
         fixed_k: Optional[float] = None,
         apply_bilateral: bool = False,
+        sh_id: Optional[int] = None,
     ) -> Tuple[float, np.ndarray, Tuple[float, float, float], float, np.ndarray]:
-        u = render_unit_sdf(out_sz, sz_f, dx_f, dy_f, sig_f, pad=pad, edge_width=ew_f)
+        sid = shape_id if sh_id is None else sh_id
+        u = render_unit_sdf(out_sz, sz_f, dx_f, dy_f, sig_f, pad=pad, edge_width=ew_f, shape_id=sid)
         tgx, tgy = _sobel_xy(u)
         cont = (tgx * tgx + tgy * tgy) > 1e-4
-        is_nat = (best_sz == 48 and abs(sz_f - 48.0) < 0.02 and abs(dx_f) < 0.02 and abs(dy_f) < 0.02 and sig_f < 0.04 and abs(ew_f - 1.0) < 0.05)
+        is_nat = (sid == 0 and best_sz == 48 and abs(sz_f - 48.0) < 0.02 and abs(dx_f) < 0.02 and abs(dy_f) < 0.02 and sig_f < 0.04 and abs(ew_f - 1.0) < 0.05)
         rec, wm_rgb, k_est = _solve_joint_alpha_and_color(
             rgb_patch,
             u,
@@ -1500,13 +1733,22 @@ def _refine_continuous_params(
         return e_grad, rec, wm_rgb, k_est, u
 
     cur_dx, cur_dy, cur_sz, cur_sig, cur_ew = 0.0, 0.0, float(best_sz), 0.0, 1.0
-    best_e, best_rec, best_wm, best_k, best_u = eval_objective(cur_dx, cur_dy, cur_sz, cur_sig, cur_ew, fixed_k=None, apply_bilateral=True)
+    best_e, best_rec, best_wm, best_k, best_u = eval_objective(cur_dx, cur_dy, cur_sz, cur_sig, cur_ew, fixed_k=None, apply_bilateral=True, sh_id=0)
+
+    # Dual-shape selection for medium/large marks (>=54px): automatically picks SDF_96 on native/resized lg_96_m64
+    # while keeping SDF_48 on 2x-upscaled 4k_96_m192 (e.g. 8sji8d) and synthetic SDF_48 stars!
+    if best_sz >= 54:
+        e96, rec96, wm96, k96, u96 = eval_objective(cur_dx, cur_dy, cur_sz, cur_sig, cur_ew, fixed_k=None, apply_bilateral=True, sh_id=1)
+        prefer_96 = (e96 < best_e * 0.992) or (best_sz == 96 and k96 >= 0.44 and e96 <= best_e * 1.005)
+        if prefer_96:
+            shape_id = 1
+            best_e, best_rec, best_wm, best_k, best_u = e96, rec96, wm96, k96, u96
 
     # Check if native crisp geometry is already ultra-clean (fast path)
-    early_thresh = 0.022 if (best_sz <= 64 and best_k <= 0.36) else 0.012
+    early_thresh = 0.022 if ((best_sz <= 64 and best_k <= 0.36) or (shape_id == 1 and best_sz == 96)) else 0.012
     if (best_e / e_before_rgb) <= early_thresh:
         best_rec = _ycbcr_chroma_alpha_refine(rgb_patch, best_rec, best_u * best_k, best_wm, eb)
-        return best_x, best_y, best_sz, cur_dx, cur_dy, cur_sz, cur_sig, cur_ew, best_rec, best_wm, best_k
+        return best_x, best_y, best_sz, cur_dx, cur_dy, cur_sz, cur_sig, cur_ew, best_rec, best_wm, best_k, shape_id
 
     # Evaluate geometry search using unsmoothed objective at fixed_k (25x faster & unbiased)
     best_e, best_rec, best_wm, best_k, best_u = eval_objective(cur_dx, cur_dy, cur_sz, cur_sig, cur_ew, fixed_k=best_k, apply_bilateral=False)
@@ -1581,6 +1823,8 @@ def _refine_continuous_params(
 
     if best_sz == 48 and best_e >= native_e * 0.965:
         cur_dx, cur_dy, cur_sz, cur_sig, cur_ew = 0.0, 0.0, 48.0, 0.0, 1.0
+    elif best_sz == 96 and shape_id == 1 and best_e >= native_e * 0.955:
+        cur_dx, cur_dy, cur_sz, cur_sig, cur_ew = 0.0, 0.0, 96.0, 0.0, 1.0
 
     # Final full joint (k, W) solve + optional bilateral noise damping at converged geometry
     best_e, best_rec, best_wm, best_k, best_u = eval_objective(
@@ -1588,7 +1832,7 @@ def _refine_continuous_params(
     )
 
     best_rec = _ycbcr_chroma_alpha_refine(rgb_patch, best_rec, best_u * best_k, best_wm, eb)
-    return best_x, best_y, best_sz, cur_dx, cur_dy, cur_sz, cur_sig, cur_ew, best_rec, best_wm, best_k
+    return best_x, best_y, best_sz, cur_dx, cur_dy, cur_sz, cur_sig, cur_ew, best_rec, best_wm, best_k, shape_id
 
 
 def _apply_contour_ringing_dampener(
@@ -1709,11 +1953,10 @@ def _quad_symmetry_signed_ok(
     """Check 4-quadrant symmetry aligned with the candidate's dominant polarity (+1 or -1)."""
     aligned = [n * polarity for n in q_nccs]
     if polarity > 0:
-        active = [a for a, bg in zip(aligned, q_bgs) if bg < 238.0]
-        if not active:
-            active = [a for a, bg in zip(aligned, q_bgs) if bg < 252.5]
+        # Never discard bright-background quadrants that already correlate strongly (>=0.25)!
+        active = [a for a, bg in zip(aligned, q_bgs) if (bg < 251.5 or a >= 0.25)]
     else:
-        active = [a for a, bg in zip(aligned, q_bgs) if bg > 12.0]
+        active = [a for a, bg in zip(aligned, q_bgs) if (bg > 3.5 or a >= 0.25)]
     if not active:
         active = aligned
 
@@ -1768,10 +2011,11 @@ def _verify_and_extract_removal(
     ctag: str,
     is_canon: bool,
     neural_verifier=None,
+    is_br_roi: bool = False,
 ) -> Tuple[Optional[dict], float]:
     """Refine candidate via RGB physics and run strict uint8 physical (+ optional neural) proof gates."""
     is_canon_48 = is_canon and csz0 == 48
-    bx, by, bsz, dx_f, dy_f, sz_f, sig_f, ew_f, rec_pad, wm_rgb, peak_alpha = _refine_continuous_params(
+    bx, by, bsz, dx_f, dy_f, sz_f, sig_f, ew_f, rec_pad, wm_rgb, peak_alpha, shape_id = _refine_continuous_params(
         rgb_arr, cx0, cy0, csz0, is_canon, is_canon_48
     )
     if rec_pad.shape[0] < 4:
@@ -1783,7 +2027,7 @@ def _verify_and_extract_removal(
 
     pad = 6
     out_sz = bsz + 2 * pad
-    u_ref = render_unit_sdf(out_sz, sz_f, dx_f, dy_f, sig_f, pad=pad, edge_width=ew_f)
+    u_ref = render_unit_sdf(out_sz, sz_f, dx_f, dy_f, sig_f, pad=pad, edge_width=ew_f, shape_id=shape_id)
     alpha_ref = np.clip(u_ref * peak_alpha, 0.0, MAX_ALPHA_CLAMP)
     tgx, tgy = _sobel_xy(u_ref)
     t_mag2 = tgx * tgx + tgy * tgy
@@ -1915,7 +2159,7 @@ def _verify_and_extract_removal(
         return None, eff_ncc_b
 
     if not use_robust:
-        act_d = [d for d, bg in zip(q_deltas_l, q_bgs_l) if (bg < 238.0 if probe_pol > 0 else bg > 12.0)]
+        act_d = [d for d, bg in zip(q_deltas_l, q_bgs_l) if (bg < 248.0 if probe_pol > 0 else bg > 8.0)]
         if len(act_d) >= 3:
             d_med = float(np.median(act_d))
             d_max = float(np.max(act_d))
@@ -1978,6 +2222,8 @@ def _verify_and_extract_removal(
     rgb_er = rgb_ea / rgb_eb
 
     w_spread = max(wm_rgb) - min(wm_rgb)
+    norm_scale = (1.0 - 0.55 * peak_alpha) ** 2
+    neural_er_rescue = False
     if not is_canon:
         if w_spread > 52.0 and rgb_er > 0.20:
             return None, eff_ncc_b
@@ -1985,9 +2231,19 @@ def _verify_and_extract_removal(
         if w_spread > 90.0 and peak_alpha > 0.80:
             return None, eff_ncc_b
         if rgb_er > 0.56 and edge_ratio > 0.42:
-            return None, eff_ncc_b
+            can_rescue = (
+                neural_verifier is not None
+                and w_spread <= 45.0
+                and ((grad_ncc_b - grad_ncc_a) >= 0.44 or (rob_ncc_b - rob_ncc_a) >= 0.44)
+                and (abs(grad_ncc_a) <= 0.18 or abs(rob_ncc_a) <= 0.20)
+                and ((edge_ratio * norm_scale) <= 0.96 or rob_er <= 0.88)
+                and (rgb_er * norm_scale) <= 0.96
+            )
+            if can_rescue:
+                neural_er_rescue = True
+            else:
+                return None, eff_ncc_b
 
-    norm_scale = (1.0 - 0.55 * peak_alpha) ** 2
     min_drop = 0.24 if is_canon else 0.36
     if is_canon:
         max_er = min(0.99, max(0.85, 1.12 - 0.55 * grad_ncc_b * grad_ncc_b))
@@ -2006,6 +2262,16 @@ def _verify_and_extract_removal(
         or (is_canon and rob_er <= 0.88)
         or (is_canon and (edge_ratio * norm_scale) <= 0.96 and abs(grad_ncc_a) <= 0.14 and (grad_ncc_b - grad_ncc_a) >= 0.30)
     )
+    if (not is_canon) and (not l2_er_ok) and neural_verifier is not None:
+        if (
+            w_spread <= 45.0
+            and (grad_ncc_b - grad_ncc_a) >= 0.44
+            and abs(grad_ncc_a) <= 0.18
+            and ((edge_ratio * norm_scale) <= 0.96 or rob_er <= 0.88)
+            and (rgb_er * norm_scale) <= 0.96
+        ):
+            l2_er_ok = True
+            neural_er_rescue = True
     l2_pass = bool((grad_ncc_b - grad_ncc_a) >= min_drop and abs(grad_ncc_a) <= max_after and l2_er_ok)
     rob_er_ok = (rob_er <= 0.88) or (is_canon and (rob_er * norm_scale) <= 0.94 and abs(rob_ncc_a) <= 0.22)
     rob_pass = bool(use_robust and (rob_ncc_b - rob_ncc_a) >= 0.30 and abs(rob_ncc_a) <= 0.28 and rob_er_ok)
@@ -2015,7 +2281,7 @@ def _verify_and_extract_removal(
     elif not l2_pass:
         return None, eff_ncc_b
 
-    # StarNet-32 neural verification gate (default built-in INT8 CNN; enforces 0 FP & rescues low-SNR white/grain)
+    # StarNet-32 neural verification gate (default built-in INT8 CNN; enforces 0 FP & rescues low-SNR/textured marks)
     neural_prob = -1.0
     if neural_verifier is not None:
         nv_out = neural_verifier(
@@ -2039,7 +2305,12 @@ def _verify_and_extract_removal(
         neural_prob = float(nv_out[0]) if isinstance(nv_out, tuple) else float(nv_out)
         is_partial_clip = is_canon and (eval_c is not contour)
         if low_snr_rescue:
-            if neural_prob < 0.85 or abs(grad_ncc_a) > 0.16:
+            req_p = 0.72 if (is_canon and probe_pol < 0 and abs(grad_ncc_a) <= 0.14) else 0.85
+            if neural_prob < req_p or abs(grad_ncc_a) > 0.16:
+                return None, grad_ncc_b
+        elif neural_er_rescue:
+            req_er_p = 0.72 if is_br_roi else 0.86
+            if neural_prob < req_er_p:
                 return None, grad_ncc_b
         elif is_partial_clip and grad_ncc_b >= 0.55 and abs(grad_ncc_a) <= 0.16:
             pass  # Blown highlight covers part of star: trust strict clipped physics proof
@@ -2332,6 +2603,18 @@ def detect_and_remove_corner_mark(
         if ink_pl is not None:
             removed_payloads.append(ink_pl)
 
+    # ── Tier 1.5: Dedicated Bottom-Right ROI multiscale scan (rescues cropped/resized/Zalo marks before global scan!) ──
+    if not removed_payloads:
+        br_peaks = _scan_br_corner_multiscale(rgb_arr, max_peaks=8)
+        for rx, ry, rsz, _, rtag in br_peaks:
+            payload, score_b = _verify_and_extract_removal(
+                rgb_arr, rx, ry, rsz, rtag, False, neural_verifier=neural_verifier, is_br_roi=True
+            )
+            best_rejected_ncc = max(best_rejected_ncc, score_b)
+            if payload is not None:
+                removed_payloads.append(payload)
+                break
+
     # ── Tier 2: 100% FULL-IMAGE 3-channel polarity-agnostic pyramid scan (supports up to 3 marks) ──
     if not removed_payloads:
         full_peaks = _scan_full_image_rgb_multiscale(rgb_arr, max_peaks=8)
@@ -2353,7 +2636,9 @@ def detect_and_remove_corner_mark(
             if overlap:
                 continue
 
-            payload, score_b = _verify_and_extract_removal(rgb_arr, rx, ry, rsz, rtag, False, neural_verifier=neural_verifier)
+            payload, score_b = _verify_and_extract_removal(
+                rgb_arr, rx, ry, rsz, rtag, False, neural_verifier=neural_verifier, is_br_roi=False
+            )
             best_rejected_ncc = max(best_rejected_ncc, score_b)
             if payload is not None:
                 removed_payloads.append(payload)
