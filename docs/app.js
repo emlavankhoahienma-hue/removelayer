@@ -1,7 +1,7 @@
-import { inspectBrowserFile, processBrowserFile, applyManualRemovalToBuffer } from './engine.js?v=17';
-import { TRANSLATIONS } from './i18n.js?v=17';
-import { buildZipBlob } from './zip.js?v=17';
-import { createHalftone3DSession, playHalftone3DReveal } from './halftone3d.js?v=17';
+import { inspectBrowserFile, processBrowserFile, applyManualRemovalToBuffer } from './engine.js?v=18';
+import { TRANSLATIONS } from './i18n.js?v=18';
+import { buildZipBlob } from './zip.js?v=18';
+import { createHalftone3DSession, playHalftone3DReveal } from './halftone3d.js?v=18';
 
 const isDesktop = () => Boolean(window.pywebview && window.pywebview.api);
 const webSessionId = 's_' + Math.random().toString(36).slice(2, 10);
@@ -56,7 +56,7 @@ function schedulePoolIdleCleanup() {
 }
 
 function createPoolWorker() {
-  const w = new Worker('./worker.js?v=17', { type: 'module' });
+  const w = new Worker('./worker.js?v=18', { type: 'module' });
   w.onmessage = (e) => {
     const data = e.data || {};
     const job = workerPending.get(data.id);
@@ -865,7 +865,7 @@ function buildItemCardHtml(it, idx) {
   let lineTxt = ins ? t('hiddenTagsFound', ins.removable_count) : (it.error || t('statusError'));
 
   if (it.working) {
-    badgeTxt = t('statusWorking');
+    badgeTxt = `${Math.max(1, Math.min(99, Math.round(it.progress || 1)))}%`;
     lineTxt = it.stage ? t('stageLabel', it.stage) : t('btnProcessing');
   } else if (it.error) {
     badgeCls = 'fail';
@@ -995,7 +995,7 @@ function bindCardEvents(rootEl) {
     it.justFinished = false;
     syncToolbarControls();
     replaceCardInPlace(idx);
-    setProgress(true, t('progressSingle', t('stageLabel', 'decode'), it.file.name), 4);
+    setProgress(false);
     try {
       const { outputBlob, afterThumbBlob, report } = await processInBrowserOptimized(
         it.file,
@@ -1006,7 +1006,6 @@ function bindCardEvents(rootEl) {
           it.progress = Math.max(it.progress, pct);
           it.stage = stage;
           patchCardProgressDOM(idx, it);
-          setProgress(true, t('progressSingle', t('stageLabel', stage), it.file.name), it.progress);
         }
       );
       it.outputBlob = outputBlob;
@@ -1035,8 +1034,11 @@ function bindCardEvents(rootEl) {
 function patchCardProgressDOM(idx, it) {
   const card = document.querySelector(`#itemList .item-card[data-idx="${idx}"]`);
   if (!card) return;
+  const pct = Math.max(1, Math.min(99, Math.round(it.progress || 1)));
   const fill = card.querySelector('.item-mini-fill');
-  if (fill) fill.style.width = `${Math.max(4, it.progress)}%`;
+  if (fill) fill.style.width = `${Math.max(4, pct)}%`;
+  const pill = card.querySelector('.pill-status');
+  if (pill && it.working) pill.textContent = `${pct}%`;
   const line = card.querySelector('.item-meta-line');
   if (line && it.stage) line.textContent = t('stageLabel', it.stage);
 }
@@ -1224,7 +1226,11 @@ function setProgress(visible, text = '', pct = 0) {
 
 window.onBatchProgress = function (idx, total, filename, report) {
   const pct = Math.round((idx / Math.max(1, total)) * 100);
-  setProgress(true, t('progressLabel', idx, total, filename), pct);
+  if (total >= 2) {
+    setProgress(true, t('progressParallel', idx, total, 1, ''), pct);
+  } else {
+    setProgress(false);
+  }
   if (report) {
     const matchIdx = state.items.findIndex(it => it.path === report.input_path);
     if (matchIdx >= 0) {
@@ -1276,7 +1282,8 @@ document.getElementById('runBtn').addEventListener('click', async () => {
     state.running = true;
     state.items.forEach(it => { it.working = true; it.progress = 8; it.stage = 'decode'; });
     renderWorkspace();
-    setProgress(true, t('stageLabel', 'decode'), 8);
+    if (state.items.length >= 2) setProgress(true, t('progressParallel', 0, state.items.length, 1, ''), 8);
+    else setProgress(false);
     await window.pywebview.api.start_batch(state.items.map(i => i.path), state.outputDir, state.preset);
     return;
   }
@@ -1285,7 +1292,8 @@ document.getElementById('runBtn').addEventListener('click', async () => {
     state.running = true;
     state.items.forEach(it => { it.working = true; it.progress = 8; it.stage = 'decode'; });
     renderWorkspace();
-    setProgress(true, t('stageLabel', 'decode'), 8);
+    if (state.items.length >= 2) setProgress(true, t('progressParallel', 0, state.items.length, 1, ''), 8);
+    else setProgress(false);
     const outInput = document.getElementById('outputPath');
     const outVal = outInput.value.trim();
     outInput.value = outVal;
@@ -1356,19 +1364,19 @@ document.getElementById('runBtn').addEventListener('click', async () => {
   let doneCount = 0;
   let lastBatchPct = 2;
 
-  const updateGlobalProgress = (activeItem, activeStage) => {
+  const updateGlobalProgress = () => {
+    if (total <= 1) {
+      setProgress(false);
+      return;
+    }
     let sumPct = 0;
     for (const entry of todo) sumPct += entry.it.progress;
     const avgPct = Math.round(sumPct / total);
     if (avgPct > lastBatchPct) lastBatchPct = avgPct;
-    const stageText = t('stageLabel', activeStage || 'decode');
-    const label = total === 1
-      ? t('progressSingle', stageText, activeItem.file.name)
-      : t('progressParallel', doneCount, total, concurrency, stageText);
-    setProgress(true, label, lastBatchPct);
+    setProgress(true, t('progressParallel', doneCount, total, concurrency, ''), lastBatchPct);
   };
 
-  updateGlobalProgress(todo[0].it, 'decode');
+  updateGlobalProgress();
 
   const runWorkerSlot = async (slotIdx) => {
     const worker = pool[slotIdx] || null;
@@ -1384,7 +1392,7 @@ document.getElementById('runBtn').addEventListener('click', async () => {
             it.progress = Math.max(it.progress, pct);
             it.stage = stage;
             patchCardProgressDOM(idx, it);
-            updateGlobalProgress(it, stage);
+            updateGlobalProgress();
           }
         );
         it.outputBlob = outputBlob;
@@ -1406,7 +1414,7 @@ document.getElementById('runBtn').addEventListener('click', async () => {
       syncToolbarControls();
       finishCardInPlace(idx);
       it.justFinished = false;
-      updateGlobalProgress(it, 'done');
+      updateGlobalProgress();
     }
   };
 
